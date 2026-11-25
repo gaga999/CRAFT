@@ -75,6 +75,9 @@ critic logit: cosine  t * unit(phi).unit(psi) + b, t <= max_scale
 reconstruction: decoder(s, z~) -> A
 actor: (s, g[, sg psi(g), sg e_s(s)]) -> MLP -> LayerNorm -> z_hat -> decoder -> A_hat
 actor loss: -score(s, E(s, A_hat), g) / sg(mean|score|) + bc_weight * mean_i w_i |z_hat_i - sg(z_i)|^2
+actor_output: action   (ablation; representation and decoder training unchanged)
+actor: (s, g[, sg psi(g), sg e_s(s)]) -> MLP -> tanh -> A_hat [H, A]
+actor loss: -score(s, E(s, A_hat), g) / sg(mean|score|) + bc_weight * mean_i w_i |A_hat_i - A_i|^2
 ```
 
 `score` is the logit without `b`, computed with the true state. With the default
@@ -93,6 +96,7 @@ features. See [contracts](docs/interfaces.md) and [method decisions](docs/method
 | `<component>_width`, `<component>_depth` | component: `action_encoder`, `state_encoder`, `goal_encoder`, `head`, `decoder`, `actor` | Capacity per component (`decoder_width`; `action_encoder_depth` is Mixer blocks; others are MLP hidden layers). Defaults reproduce the earlier shared-width model |
 | `similarity` | `cosine` (default), `dot` | Critic logit form; `max_scale` applies to `cosine` only |
 | `actor_inputs` | subset of `goal_embedding`, `state_embedding` | Extra detached actor inputs `psi(g)` and `e_s(s)` |
+| `actor_output` | `latent` (default), `action` | Actor generates `z_hat` for the decoder, or the tanh action chunk directly (BC on dataset chunks; requires `guidance: reencoded`). See [actor-output ablation](#actor-output-ablation) |
 | `bc_weighting` | `none` (default), `advantage` | Per-sample BC weight `w = min(exp(advantage_beta * A), advantage_max_weight)`, `A = (score(s, z_data, g) - baseline) / sg(mean abs score)` |
 | `advantage_baseline` | `actor` (default), `batch` | `actor`: the actor's own guided score per sample. `batch`: the batch-mean dataset score, which mixes states and goals and so also favours easy goals |
 
@@ -114,6 +118,40 @@ uv run craft --config configs/experiment/cube_single_noisy.yaml \
 Only the listed modules' parameters are copied; optimizers, step and the data
 sampler start fresh. The source must come from the same dataset and dimensions,
 and its path, SHA-256, modules and step are recorded in `metadata.json`.
+`actor` is only copied between runs with the same `actor_output`.
+
+## Actor-output ablation
+
+`agent.actor_output=action` changes only the actor's output space and its BC
+target. Representation training never reads the actor, so with the same seed
+both modes initialize and train the representation identically (up to XLA
+rounding). Confounds that remain are listed in
+[method details](docs/method.md#actor-output-ablation).
+
+```bash
+# Paired joint runs (repeat per seed).
+for output in latent action; do
+  CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda uv run --extra cuda craft \
+    --config configs/experiment/cube_single_noisy.yaml \
+    --name actor-$output-s0 seed=0 agent.actor_output=$output \
+    output_dir=runs/cube_single_noisy-actor_$output-s0
+done
+# Strict control: both actors on ONE frozen representation.
+REP="runs/<joint-run>/checkpoint.msgpack"
+for output in latent action; do
+  CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda uv run --extra cuda craft \
+    --config configs/experiment/cube_single_noisy.yaml \
+    --name frozen-actor-$output agent.actor_output=$output \
+    output_dir=runs/cube_single_noisy-frozen_actor_$output \
+    init.checkpoint="$REP" "init.modules=[representation]" \
+    "train.stages=[{name: actor, steps: 300000}]"
+done
+```
+
+Compare `evaluation/overall_success`, `actor/score_gain_val`,
+`actor/action_mse_rel_val`, `actor/goal_sensitivity_val` and
+`balance/q_to_bc_val`; `actor/bc_train` is in latent units for one mode and
+action units for the other.
 
 ## Metrics
 
@@ -133,12 +171,12 @@ validation split, clean latents, computed at each log step).
 | | `rec_noisy_val` | Robustness at the training noise level | far above `rec_val` |
 | | `rec_shuffled_val` | Decoder uses `z` | close to `rec_val` |
 | latent | `batch_std_val` | Spread of `z` across samples | near 0: collapse |
-| actor | `q_loss_train`, `bc_train` | Loss terms (BC after weighting) | |
+| actor | `q_loss_train`, `bc_train` | Loss terms (BC after weighting, in the `actor_output` space) | |
 | | `score_gain_train`, `score_gain_val` | Executed chunk vs dataset chunk under the critic | <= 0: guidance gives nothing |
 | | `score_data_val` | Level of dataset scores | reference for the two above |
-| | `exploit_gap_val` | Latent scored above its executed chunk | large: latent exploitation |
+| | `exploit_gap_val` (latent output) | Latent scored above its executed chunk | large: latent exploitation |
 | | `action_mse_rel_val` | Actor-vs-data action MSE / data action variance | > 1: out of distribution |
-| | `latent_mse_val`, `cycle_mse_val` | Distance from data latents; off the encoder's image | cycle large: decoder input unlike training |
+| | `latent_mse_val`, `cycle_mse_val` (latent output) | Distance from data latents; off the encoder's image | cycle large: decoder input unlike training |
 | | `goal_sensitivity_val` | Action change when goals are swapped / data variance | near 0: actor ignores the goal |
 | | `advantage_train`, `weight_mean_*`, `weight_clipped_*` (advantage BC) | Weight distribution | most weights clipped or all near 1 |
 | balance | `grad_norm_representation_train`, `grad_norm_actor_train` | Pre-clip gradient norms | spikes or clipping |

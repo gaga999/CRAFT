@@ -14,6 +14,10 @@
   detached `psi(g)` and/or `e_s(s)` named by `actor_inputs`. Guided by
   `score(s, latent(s, decode(s, z_hat)), g)` (`guidance: reencoded`). Inference is
   `decode(s, actor(s, g, condition))`; no dataset action or randomness is used.
+  With `actor_output: action` the actor returns `A_hat [B,H,A]` in (-1, 1) via
+  tanh, is guided by `score(s, latent(s, A_hat), g)`, regresses dataset chunks,
+  and inference is `actor(s, g, condition)`; the decoder is still trained but
+  never on the actor's path. Only the actor's last layer shape differs.
 - Ownership: CRL updates encoder, state/goal encoders, head, `t`, `b`;
   reconstruction updates encoder and decoder; actor loss updates only the actor.
   All gradients of one step use pre-update parameters; `joint` equals the
@@ -26,4 +30,5 @@
 - Checkpoint v6 holds both models, both (AdamW) optimizers, step and both RNG
   streams; resume restores everything and rejects optimizer layouts from older
   code. `init.checkpoint` copies selected module parameters only, so earlier v6
-  runs can still initialize new runs.
+  runs can still initialize new runs. Saved configs without `actor_output`
+  are read as `latent`; `actor` copies require equal `actor_output`.

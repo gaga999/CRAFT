@@ -1,6 +1,9 @@
-"""Latent actor objective: normalized critic score plus (weighted) latent BC.
+"""Actor objective: normalized critic score plus (weighted) BC.
 
-L = -score / sg(mean|score|) + bc_weight * mean_i(w_i * mean((z_hat_i - sg(z_i))^2))
+L = -score / sg(mean|score|) + bc_weight * mean_i(w_i * mean((y_hat_i - sg(y_i))^2))
+
+y is the dataset latent z (actor_output "latent") or the dataset action chunk
+(actor_output "action"); the BC term's scale therefore depends on the space.
 
 The score normalization follows the reference CRL+AC actor (scale-invariant Q
 term). w_i = 1, or advantage weights exp(beta * A_i) clipped at max_weight,
@@ -18,10 +21,13 @@ def advantage_weights(data_score, baseline, beta, max_weight):
     return weights, advantage
 
 
-def actor_loss(score, z_hat, z_data, bc_weight, weights=None):
+def actor_loss(score, prediction, target, bc_weight, weights=None):
+    """`prediction`, `target`: [B, H, Z] latents or [B, H, A] action chunks."""
+    if prediction.shape != target.shape or prediction.ndim != 3:
+        raise ValueError("BC prediction and target must share a [B, H, D] shape")
     scale = jax.lax.stop_gradient(jnp.abs(score).mean() + 1e-6)
     q_loss = -score.mean() / scale
-    per_sample = jnp.square(z_hat - jax.lax.stop_gradient(z_data)).mean((1, 2))
+    per_sample = jnp.square(prediction - jax.lax.stop_gradient(target)).mean((1, 2))
     if weights is not None:
         per_sample = jax.lax.stop_gradient(weights) * per_sample
     bc = per_sample.mean()

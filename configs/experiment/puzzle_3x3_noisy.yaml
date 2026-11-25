@@ -24,6 +24,8 @@ agent:
   actor_width: 256
   actor_depth: 3
   actor_inputs: []
+  # actor_output: latent (actor -> z -> decoder) | action (actor -> tanh chunk, ablation).
+  actor_output: latent
   guidance: reencoded
   bc_weight: 1.0
   # bc_weighting: none | advantage (exp(beta * A) clipped; baseline actor | batch).

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 from flax import nnx
+from omegaconf import OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 from test_agent import (
     FakeEnv,
@@ -20,7 +21,12 @@ from test_agent import (
 
 from craft.config import load_config
 from craft.experiments import run_experiment
-from craft.utils.checkpoint import pure_state, read_checkpoint, restore_checkpoint
+from craft.utils.checkpoint import (
+    pure_state,
+    read_checkpoint,
+    restore_checkpoint,
+    save_checkpoint,
+)
 from craft.utils.logging import Logger
 
 
@@ -62,9 +68,29 @@ class ConfigTests(unittest.TestCase):
                     agent["max_scale"],
                     agent["weight_decay"],
                     agent["actor_weight_decay"],
+                    agent["actor_output"],
                 ),
-                (1.0, 0.2, "reencoded", 30.0, 0.01, 0.0),
+                (1.0, 0.2, "reencoded", 30.0, 0.01, 0.0, "latent"),
             )
+
+    def test_actor_output_validation_and_legacy_default(self):
+        config = load_config(
+            "configs/experiment/smoke.yaml", ["agent.actor_output=action"]
+        )
+        self.assertEqual(config["agent"]["actor_output"], "action")
+        for overrides in (
+            ["agent.actor_output=decoder"],
+            ["agent.actor_output=action", "agent.guidance=latent"],
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                load_config("configs/experiment/smoke.yaml", overrides)
+        # Configs written before the option existed load as the latent actor.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "old.yaml"
+            text = Path("configs/experiment/smoke.yaml").read_text()
+            path.write_text(text.replace("  actor_output: latent\n", ""))
+            self.assertNotIn("actor_output", OmegaConf.load(path)["agent"])
+            self.assertEqual(load_config(path)["agent"]["actor_output"], "latent")
 
     def test_invalid_configs_fail_before_any_run(self):
         for override in [
@@ -193,7 +219,6 @@ class RuntimeTests(unittest.TestCase):
             saved = read_checkpoint(run / "checkpoint.msgpack")
             meta = json.loads(saved["run_state"])
             meta["config"] = config
-            from craft.utils.checkpoint import save_checkpoint
 
             agent = seeded_agent(0, 6, 2, config["agent"])
             restore_checkpoint(run / "checkpoint.msgpack", agent=agent)
@@ -244,6 +269,100 @@ class RuntimeTests(unittest.TestCase):
             ):
                 run_experiment(c, checkpoint=run / "checkpoint.msgpack")
             self.assertEqual(before, snapshot(run))
+
+    def test_action_output_lifecycle_and_legacy_checkpoints(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Latent run whose checkpoint and config predate actor_output.
+            latent = self.config(directory)
+            run = run_experiment(latent, max_steps=2)
+            saved = read_checkpoint(run / "checkpoint.msgpack")
+            meta = json.loads(saved["run_state"])
+            del meta["config"]["agent"]["actor_output"]
+            agent = seeded_agent(0, 6, 2, latent["agent"])
+            restore_checkpoint(run / "checkpoint.msgpack", agent=agent)
+            save_checkpoint(run / "checkpoint.msgpack", agent=agent, run_state=meta)
+            (run / "config.yaml").write_text(
+                (run / "config.yaml")
+                .read_text()
+                .replace("  actor_output: latent\n", "")
+            )
+            before = snapshot(run)
+            resumed = run_experiment(
+                load_config(run / "config.yaml"), checkpoint=run / "checkpoint.msgpack"
+            )
+            self.assertEqual(
+                json.loads((resumed / "status.json").read_text())["step"], 3
+            )
+            for name, content in before.items():
+                self.assertEqual((run / name).read_bytes(), content, name)
+            # Action-mode run of every stage, then resume/evaluate contracts.
+            action = self.config(directory)
+            action["output_dir"] = str(Path(directory) / "action")
+            action["agent"]["actor_output"] = "action"
+            child = run_experiment(action)
+            self.assertEqual(
+                json.loads((child / "status.json").read_text()),
+                {"status": "completed", "step": 3},
+            )
+            restored = seeded_agent(0, 6, 2, action["agent"])
+            restore_checkpoint(child / "checkpoint.msgpack", agent=restored)
+            self.assertEqual(
+                restored.policy()(*[np.zeros(6, np.float32)] * 2).shape, (5, 2)
+            )
+            before = snapshot(child)
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                run_experiment(
+                    load_config(run / "config.yaml"),
+                    checkpoint=child / "checkpoint.msgpack",
+                )
+            self.assertEqual(before, snapshot(child))
+            # Representation transfers across modes; a latent actor does not.
+            c = self.config(directory)
+            c["agent"]["actor_output"] = "action"
+            c["init"]["checkpoint"] = str(run / "checkpoint.msgpack")
+            c["train"]["stages"] = [{"name": "actor", "steps": 1}]
+            c["output_dir"] = str(Path(directory) / "mixed")
+            with self.assertRaisesRegex(ValueError, "actor_output"):
+                run_experiment(c)
+            self.assertEqual(list(Path(directory).glob("mixed*")), [])
+            c["init"]["modules"] = ["representation"]
+            transferred = run_experiment(c)
+            loaded = seeded_agent(0, 6, 2, c["agent"])
+            restore_checkpoint(transferred / "checkpoint.msgpack", agent=loaded)
+            self.assertTrue(
+                equal(
+                    pure_state(loaded)["representation"],
+                    pure_state(agent)["representation"],
+                )
+            )
+
+    def test_action_output_evaluation_reads_no_data_and_keeps_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = self.config(directory)
+            config["agent"]["actor_output"] = "action"
+            run = run_experiment(config, max_steps=1)
+            config = load_config(run / "config.yaml")
+            self.assertEqual(config["agent"]["actor_output"], "action")
+            config["data"]["synthetic"] = False
+            meta = json.loads(read_checkpoint(run / "checkpoint.msgpack")["run_state"])
+            meta["config"] = config
+            agent = seeded_agent(0, 6, 2, config["agent"])
+            restore_checkpoint(run / "checkpoint.msgpack", agent=agent)
+            save_checkpoint(run / "checkpoint.msgpack", agent=agent, run_state=meta)
+            before = snapshot(run)
+            with (
+                patch("craft.experiments.make_env", return_value=FakeEnv()),
+                patch(
+                    "craft.experiments.make_env_and_datasets",
+                    side_effect=AssertionError("evaluation loaded data"),
+                ),
+            ):
+                destination = run_experiment(
+                    config, checkpoint=run / "checkpoint.msgpack", evaluate=True
+                )
+            self.assertEqual(before, snapshot(run))
+            rows = (destination / "metrics.jsonl").read_text().splitlines()
+            self.assertIn("evaluation/overall_success", json.loads(rows[-1]))
 
     def test_chunked_training_matches_single_steps(self):
         from craft.trainers.offline import train_offline

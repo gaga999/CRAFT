@@ -10,9 +10,10 @@ import jax.numpy as jnp
 import numpy as np
 from flax import nnx
 
-from craft.agents.craft import CRAFTAgent
+from craft.agents.craft import STAGES, CRAFTAgent
 from craft.config import load_config
 from craft.data.offline import OfflineDataset, synthetic_dataset
+from craft.evaluators.rollout import evaluate_rollouts
 from craft.losses.actor import actor_loss, advantage_weights
 from craft.losses.contrastive import contrastive_loss, pairwise_auc
 from craft.losses.reconstruction import reconstruction_mse
@@ -169,6 +170,10 @@ VALIDATION_METRICS = {
         "balance/crl_to_rec",
         "balance/q_to_bc",
     )
+}
+# Logged only for actor_output "latent" (they compare z_hat with latents).
+LATENT_ONLY_METRICS = {
+    f"actor/{name}_val" for name in ("exploit_gap", "latent_mse", "cycle_mse")
 }
 TRAIN_METRICS = {
     f"{name}_train"
@@ -597,3 +602,177 @@ class OptionTests(unittest.TestCase):
             self.assertIn("actor/weight_clipped_train", metrics)
             val = agent.validation_metrics(self.b, jax.random.key(0), {})
             self.assertIn("actor/weight_mean_val", val)
+
+
+class ActorOutputTests(unittest.TestCase):
+    """actor_output latent vs action: only the actor's output space differs."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.c = load_config("configs/experiment/smoke.yaml")["agent"]
+        cls.agents = {m: variant(cls.c, actor_output=m) for m in ("latent", "action")}
+        source = seeded_source()[0]
+        cls.b = source.sample(4)
+        cls.batches = [source.sample(4) for _ in range(3)]
+
+    def setUp(self):
+        self.latent, self.action = (
+            nnx.clone(self.agents[m]) for m in ("latent", "action")
+        )
+
+    def inputs(self):
+        return (self.b[k] for k in ("observations", "action_chunks", "actor_goals"))
+
+    def test_output_shapes_and_inference_paths(self):
+        s, a, g = self.inputs()
+        self.assertEqual(self.latent.actor(s, g).shape, (4, 5, self.c["latent_dim"]))
+        chunk = self.action.actor(s, g)
+        self.assertEqual(chunk.shape, a.shape)
+        self.assertTrue((np.abs(chunk) < 1).all())
+        pre = self.action.actor.network(jnp.concatenate([s, g], -1))
+        np.testing.assert_allclose(chunk, jnp.tanh(pre.reshape(4, 5, 2)), atol=1e-6)
+        policies = {m: agent.policy() for m, agent in self.agents.items()}
+        np.testing.assert_allclose(policies["action"](s, g), chunk, atol=1e-6)
+        self.assertEqual(policies["action"](s[0], g[0]).shape, (5, 2))
+        # The decoder is on the latent inference path only.
+        for mode, agent in (("latent", self.latent), ("action", self.action)):
+            before = agent.policy()(s, g)
+            agent.representation.decoder.output.bias[...] += 0.5
+            after = agent.policy()(s, g)
+            self.assertEqual(np.allclose(before, after), mode == "action", mode)
+        # Both modes run through the task evaluator unchanged.
+        for mode, policy in policies.items():
+            metrics = evaluate_rollouts(
+                policy,
+                FakeEnv(),
+                engine=make_random_engines(0)[1],
+                episodes=1,
+                execution_length=2,
+            )
+            self.assertTrue(all(np.isfinite(v) for v in metrics.values()), mode)
+
+    def test_initialization_differs_only_in_the_actor_output_layer(self):
+        latent, action = pure_state(self.latent), pure_state(self.action)
+        for key in ("representation", "representation_optimizer", "rngs", "step"):
+            self.assertTrue(equal(latent[key], action[key]), key)
+        layers = (latent["actor"]["network"], action["actor"]["network"])
+        self.assertTrue(equal(layers[0]["norms"], layers[1]["norms"]))
+        last = len(layers[0]["layers"]) - 1
+        for i in range(last):
+            self.assertTrue(equal(layers[0]["layers"][i], layers[1]["layers"][i]))
+        self.assertEqual(layers[0]["layers"][last]["kernel"].shape, (32, 5 * 4))
+        self.assertEqual(layers[1]["layers"][last]["kernel"].shape, (32, 5 * 2))
+
+    def test_guidance_and_bc_use_the_matching_space(self):
+        s, a, g = self.inputs()
+        rep = self.action.representation
+        z = rep.latent(s, a)
+        chunk = self.action.actor(s, g)
+        np.testing.assert_allclose(
+            self.action.guided_score(rep, s, chunk, g),
+            rep.score(s, rep.latent(s, chunk), g),
+            rtol=1e-6,
+        )
+        _, info = self.action.actor_terms(self.action.actor, rep, s, g, z, a)
+        np.testing.assert_allclose(info["bc"], jnp.square(chunk - a).mean(), rtol=1e-6)
+        z_hat = self.latent.actor(s, g)
+        _, info = self.latent.actor_terms(self.latent.actor, rep, s, g, z, a)
+        np.testing.assert_allclose(info["bc"], jnp.square(z_hat - z).mean(), rtol=1e-6)
+        # The shared loss accepts either space but never mixes them.
+        with self.assertRaisesRegex(ValueError, "shape"):
+            actor_loss(info["q_loss"], z_hat, a, 1.0)
+
+    def test_action_gradients_pass_the_encoder_but_not_the_decoder(self):
+        s, a, g = self.inputs()
+
+        def grad(agent, name, wrt):
+            """Gradient of one actor-loss term w.r.t. the actor or representation."""
+
+            def term(model):
+                rep = model if wrt == "representation" else agent.representation
+                actor = model if wrt == "actor" else agent.actor
+                _, info = agent.actor_terms(actor, rep, s, g, rep.latent(s, a), a)
+                return info["q_loss"] if name == "q" else info["bc"]
+
+            return nnx.grad(term)(getattr(agent, wrt))
+
+        before = pure_state(self.action.representation)
+        for name in ("q", "bc"):
+            self.assertGreater(norm(grad(self.action, name, "actor")), 0, name)
+        q_rep = {
+            "latent": grad(self.latent, "q", "representation"),
+            "action": grad(self.action, "q", "representation"),
+        }
+        self.assertEqual(norm(q_rep["action"]["decoder"]), 0)
+        self.assertGreater(norm(q_rep["latent"]["decoder"]), 0)
+        for part in ("backbone", "latent_projection", "head", "goal_encoder"):
+            self.assertGreater(norm(q_rep["action"][part]), 0, part)
+        self.assertTrue(equal(before, pure_state(self.action.representation)))
+
+    def test_optimizer_ownership_and_identical_representation_training(self):
+        rep_keys = ("representation", "representation_optimizer")
+        actor_keys = ("actor", "actor_optimizer")
+        before = pure_state(self.action)
+        for stage in STAGES:
+            agent = nnx.clone(self.action)
+            self.assertTrue(bool(agent.update(self.b, stage=stage)["numerics/finite"]))
+            after = pure_state(agent)
+            for key in rep_keys:
+                self.assertEqual(
+                    equal(before[key], after[key]), stage == "actor", (stage, key)
+                )
+            for key in actor_keys:
+                self.assertEqual(
+                    equal(before[key], after[key]),
+                    stage == "representation",
+                    (stage, key),
+                )
+        # Representation updates never read the actor: from the same seed and
+        # batches, both modes train the representation and draw latent noise
+        # identically (up to rounding between the two XLA programs).
+        states = {}
+        for mode, agent in (("latent", self.latent), ("action", self.action)):
+            for batch in self.batches:
+                self.assertTrue(bool(agent.update(batch)["numerics/finite"]))
+            states[mode] = pure_state(agent)
+        for key in (*rep_keys, "rngs", "step"):
+            for x, y in zip(
+                jax.tree.leaves(states["latent"][key]),
+                jax.tree.leaves(states["action"][key]),
+            ):
+                np.testing.assert_allclose(x, y, rtol=1e-6, atol=1e-7, err_msg=key)
+
+    def test_metrics_and_advantage_weighting_in_action_mode(self):
+        before = pure_state(self.action)
+        val = self.action.validation_metrics(self.b, jax.random.key(0), {})
+        self.assertEqual(set(val), VALIDATION_METRICS - LATENT_ONLY_METRICS)
+        self.assertTrue(all(np.isfinite(v) for v in val.values()))
+        self.assertTrue(equal(before, pure_state(self.action)))
+        self.assertEqual(set(nnx.clone(self.action).update(self.b)), TRAIN_METRICS)
+        weighted = variant(self.c, actor_output="action", bc_weighting="advantage")
+        metrics = weighted.update(self.b, stage="actor")
+        self.assertTrue(bool(metrics["numerics/finite"]))
+        self.assertIn("actor/weight_mean_train", metrics)
+
+    def test_checkpoints_restore_within_mode_and_share_representation(self):
+        self.action.update(self.b)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "cp"
+            save_checkpoint(path, agent=self.action, run_state={})
+            other = nnx.clone(self.agents["action"])
+            restore_checkpoint(path, agent=other)
+            self.assertTrue(equal(pure_state(self.action), pure_state(other)))
+            before = pure_state(self.latent)
+            with self.assertRaisesRegex(ValueError, "agent state"):
+                restore_checkpoint(path, agent=self.latent)
+            self.assertTrue(equal(before, pure_state(self.latent)))
+            # The representation is interchangeable between modes.
+            load_modules(
+                read_checkpoint(path), agent=self.latent, modules=["representation"]
+            )
+            self.assertTrue(
+                equal(
+                    pure_state(self.latent)["representation"],
+                    pure_state(self.action)["representation"],
+                )
+            )

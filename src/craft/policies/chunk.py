@@ -1,4 +1,4 @@
-"""Inference composition: actor latent -> decoder chunk. No dataset actions."""
+"""Inference composition: actor output -> executed chunk. No dataset actions."""
 
 import jax
 import jax.numpy as jnp
@@ -15,13 +15,21 @@ def actor_condition(representation, states, goals, inputs):
 
 
 def generate(representation, actor, states, goals, inputs):
+    """Raw actor output: latent `z_hat` or action chunk, per `actor.output_space`."""
     return actor(states, goals, actor_condition(representation, states, goals, inputs))
+
+
+def executed_chunk(representation, actor, states, output):
+    """The action chunk an actor output executes: decoded latent or itself."""
+    if actor.output_space == "latent":
+        return representation.decode(states, output)
+    return output
 
 
 def act(representation, actor, observations, goals, inputs):
     single = observations.ndim == 1
     if single:
         observations, goals = observations[None], goals[None]
-    z = generate(representation, actor, observations, goals, inputs)
-    actions = representation.decode(observations, z)
+    output = generate(representation, actor, observations, goals, inputs)
+    actions = executed_chunk(representation, actor, observations, output)
     return actions[0] if single else actions

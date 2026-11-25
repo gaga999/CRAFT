@@ -5,7 +5,7 @@ from math import gcd
 from pathlib import Path
 
 from craft.agents.craft import CRAFTAgent
-from craft.config import validate_config
+from craft.config import upgrade_saved_config, validate_config
 from craft.data.offline import OfflineDataset, synthetic_dataset
 from craft.envs.factory import make_env, make_env_and_datasets
 from craft.evaluators.rollout import evaluate_rollouts
@@ -43,6 +43,7 @@ def horizon_batches(dataset, batch_size):
 
 
 def check_restore(config, saved, *, evaluate):
+    saved_config = upgrade_saved_config(saved["config"])
     fields = (
         ("seed", "agent", "data", "train", "output_dir") if evaluate else tuple(config)
     )
@@ -57,13 +58,12 @@ def check_restore(config, saved, *, evaluate):
         return value
 
     if any(
-        contract(config[key], key) != contract(saved["config"][key], key)
-        for key in fields
+        contract(config[key], key) != contract(saved_config[key], key) for key in fields
     ):
         raise ValueError(
             "Checkpoint/config mismatch; resume needs its original configuration except data prefetch settings, evaluation may also change evaluation/logging settings"
         )
-    total = sum(s["steps"] for s in saved["config"]["train"]["stages"])
+    total = sum(s["steps"] for s in saved_config["train"]["stages"])
     if type(saved["step"]) is not int or not 0 <= saved["step"] <= total:
         raise ValueError("Checkpoint step is outside its training schedule")
 
@@ -171,6 +171,16 @@ def run_experiment(
             ):
                 raise ValueError(
                     "init.checkpoint was trained on a different dataset or dimensions"
+                )
+            source_output = upgrade_saved_config(source["config"])["agent"][
+                "actor_output"
+            ]
+            if (
+                "actor" in config["init"]["modules"]
+                and source_output != config["agent"]["actor_output"]
+            ):
+                raise ValueError(
+                    f"init.checkpoint has a {source_output!r}-output actor but agent.actor_output is {config['agent']['actor_output']!r}; use init.modules=[representation]"
                 )
             load_modules(initial, agent=agent, modules=config["init"]["modules"])
         if saved is None:

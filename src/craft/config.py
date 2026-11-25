@@ -31,6 +31,7 @@ class AgentConfig:
     actor_width: int = 256
     actor_depth: int = 3
     actor_inputs: list[str] = field(default_factory=list)
+    actor_output: str = "latent"
     guidance: str = "reencoded"
     bc_weight: float = 1.0
     bc_weighting: str = "none"
@@ -166,6 +167,7 @@ def validate_agent(config):
     )
     choices = {
         "similarity": ("cosine", "dot"),
+        "actor_output": ("latent", "action"),
         "guidance": ("reencoded", "latent"),
         "bc_weighting": ("none", "advantage"),
         "advantage_baseline": ("actor", "batch"),
@@ -173,6 +175,10 @@ def validate_agent(config):
     for key, allowed in choices.items():
         if config[key] not in allowed:
             raise ValueError(f"agent.{key} must be one of {allowed}")
+    if config["actor_output"] == "action" and config["guidance"] == "latent":
+        raise ValueError(
+            "agent.guidance=latent scores the actor's latent, which agent.actor_output=action does not produce; use guidance=reencoded"
+        )
     inputs = config["actor_inputs"]
     if len(set(inputs)) != len(inputs) or not set(inputs) <= {
         "goal_embedding",
@@ -181,6 +187,14 @@ def validate_agent(config):
         raise ValueError(
             "agent.actor_inputs must be a unique subset of [goal_embedding, state_embedding]"
         )
+
+
+LEGACY_AGENT_DEFAULTS = {"actor_output": "latent"}
+
+
+def upgrade_saved_config(config):
+    """A saved run's config with agent keys it predates filled by their legacy value."""
+    return {**config, "agent": {**LEGACY_AGENT_DEFAULTS, **config["agent"]}}
 
 
 def load_config(path, overrides=()):

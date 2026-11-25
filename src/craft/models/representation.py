@@ -5,6 +5,7 @@ s -> state encoder e_s;  phi = head([flatten(z); e_s]);  psi = goal_encoder(g)
 similarity "cosine": logit = t * unit(phi).unit(psi) + b, t = min(exp(log_scale), max_scale)
 similarity "dot":    logit = phi.psi / sqrt(D) + b (confidence lives in the norms)
 decoder(s, z) -> A.
+The actor (ChunkActor) outputs a latent for the decoder or the chunk itself.
 """
 
 import math
@@ -159,15 +160,21 @@ def actor_condition_dim(config):
     return sum(sizes[name] for name in config["actor_inputs"])
 
 
-class LatentActor(nnx.Module):
-    """Deterministic (s, g[, condition]) -> z on the encoder's latent set.
+class ChunkActor(nnx.Module):
+    """Deterministic (s, g[, condition]) -> one chunk-shaped output per sample.
 
-    `condition` is the detached representation features named by
+    `output_space` (`agent.actor_output`) selects the only difference:
+    "latent": z_hat [B,H,Z] on the encoder's latent set, executed via the decoder;
+    "action": A_hat [B,H,A] in (-1, 1) via tanh, executed directly.
+    Backbone, widths and inputs are shared; the last layer's width follows the
+    output. `condition` is the detached representation features named by
     `actor_inputs`; the actor never updates the representation.
     """
 
-    def __init__(self, observation_dim, config, *, rngs):
-        self.shape = (config["chunk_length"], config["latent_dim"])
+    def __init__(self, observation_dim, action_dim, config, *, rngs):
+        self.output_space = config["actor_output"]
+        width = config["latent_dim"] if self.output_space == "latent" else action_dim
+        self.shape = (config["chunk_length"], width)
         self.network = MLP(
             2 * observation_dim + actor_condition_dim(config),
             (config["actor_width"],) * config["actor_depth"],
@@ -179,4 +186,5 @@ class LatentActor(nnx.Module):
     def __call__(self, states, goals, condition=None):
         parts = [states, goals] + ([] if condition is None else [condition])
         out = self.network(jnp.concatenate(parts, -1))
-        return normalize_latent(out.reshape(states.shape[0], *self.shape))
+        out = out.reshape(states.shape[0], *self.shape)
+        return normalize_latent(out) if self.output_space == "latent" else jnp.tanh(out)
