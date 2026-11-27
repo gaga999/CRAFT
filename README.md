@@ -33,6 +33,12 @@ uv run craft --config configs/experiment/cube_double_play.yaml --name awbc-actor
 
 Set `agent.guidance=none` for an unweighted BC actor. The joint stage still
 trains the representation and decoder, and a latent actor clones dataset latents.
+For IQL-style policy extraction from the contrastive critic, also set
+`agent.bc_weighting=advantage agent.advantage_baseline=expectile`. A separate
+state-goal network fits an upper expectile of dataset critic scores (0.7 by
+default) and never updates the representation. The actor only imitates dataset
+targets, with detached clipped exponential weights normalized to batch mean
+one. This keeps the CRL critic objective and uses no TD backup.
 
 ### GPU (NVIDIA Linux)
 
@@ -101,7 +107,7 @@ features. See [contracts](docs/interfaces.md) and [method decisions](docs/method
 | `actor_inputs` | subset of `goal_embedding`, `state_embedding` | Extra detached actor inputs `psi(g)` and `e_s(s)` |
 | `actor_output` | `latent` (default), `action` | Actor generates `z_hat` for the decoder, or the tanh action chunk directly (BC on dataset chunks; requires `guidance: reencoded`). See [actor-output ablation](#actor-output-ablation) |
 | `bc_weighting` | `none` (default), `advantage` | Per-sample BC weight `w = min(exp(advantage_beta * A), advantage_max_weight)`, `A = (score(s, z_data, g) - baseline) / sg(mean abs score)` |
-| `advantage_baseline` | `actor` (default), `batch` | `actor`: the actor's own guided score per sample. `batch`: the batch-mean dataset score, which mixes states and goals and so also favours easy goals |
+| `advantage_baseline` | `actor` (default), `batch`, `expectile` | `actor`: the actor's own guided score. `batch`: the batch-mean dataset score. `expectile`: a learned state-goal baseline for dataset-only weighted BC with `guidance=none` |
 
 ## Stages and initialization
 

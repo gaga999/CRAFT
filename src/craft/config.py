@@ -38,6 +38,7 @@ class AgentConfig:
     advantage_beta: float = 1.0
     advantage_max_weight: float = 100.0
     advantage_baseline: str = "actor"
+    advantage_expectile: float = 0.7
     # Objectives and optimization.
     reconstruction_weight: float = 1.0
     latent_noise: float = 0.2
@@ -170,7 +171,7 @@ def validate_agent(config):
         "actor_output": ("latent", "action"),
         "guidance": ("reencoded", "latent", "none"),
         "bc_weighting": ("none", "advantage"),
-        "advantage_baseline": ("actor", "batch"),
+        "advantage_baseline": ("actor", "batch", "expectile"),
     }
     for key, allowed in choices.items():
         if config[key] not in allowed:
@@ -179,8 +180,18 @@ def validate_agent(config):
         raise ValueError(
             "agent.guidance=latent scores the actor's latent, which agent.actor_output=action does not produce; use guidance=reencoded"
         )
-    if config["guidance"] == "none" and config["bc_weighting"] != "none":
-        raise ValueError("agent.guidance=none requires agent.bc_weighting=none")
+    expectile = config["advantage_expectile"]
+    finite_float(expectile, "agent.advantage_expectile", 0.5, strict=False)
+    if expectile >= 1:
+        raise ValueError("agent.advantage_expectile must be below 1")
+    dataset_only = (
+        config["guidance"] == "none" and config["bc_weighting"] == "advantage"
+    )
+    if dataset_only != (config["advantage_baseline"] == "expectile"):
+        raise ValueError(
+            "Dataset-only advantage weighting requires guidance=none, "
+            "bc_weighting=advantage and advantage_baseline=expectile together"
+        )
     inputs = config["actor_inputs"]
     if len(set(inputs)) != len(inputs) or not set(inputs) <= {
         "goal_embedding",
@@ -191,7 +202,7 @@ def validate_agent(config):
         )
 
 
-LEGACY_AGENT_DEFAULTS = {"actor_output": "latent"}
+LEGACY_AGENT_DEFAULTS = {"actor_output": "latent", "advantage_expectile": 0.7}
 
 
 def upgrade_saved_config(config):

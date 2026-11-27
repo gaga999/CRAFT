@@ -27,9 +27,15 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 
-from craft.losses.actor import actor_loss, advantage_weights
+from craft.losses.actor import (
+    actor_loss,
+    advantage_weights,
+    dataset_advantage_weights,
+    expectile_loss,
+)
 from craft.losses.contrastive import contrastive_loss, pairwise_auc
 from craft.losses.reconstruction import reconstruction_mse
+from craft.models.mlp import MLP
 from craft.models.representation import (
     ChunkActor,
     Representation,
@@ -97,6 +103,20 @@ class CRAFTAgent(nnx.Module):
             config["advantage_max_weight"],
             config["advantage_baseline"],
         )
+        if config["advantage_baseline"] == "expectile":
+            width = config["actor_width"]
+            self.value_baseline = MLP(
+                2 * observation_dim, (width, width), 1, layer_norm=True, rngs=rngs
+            )
+            self.value_optimizer = optimizer(
+                self.value_baseline,
+                config["learning_rate"],
+                config["weight_decay"],
+                config["max_grad_norm"],
+            )
+        else:
+            self.value_baseline = self.value_optimizer = None
+        self.advantage_expectile = config["advantage_expectile"]
         # params: initialization; updates: decoder-input noise (checkpointed).
         self.rngs = rngs
         self.step = nnx.Variable(jnp.array(0, jnp.int32))
@@ -158,35 +178,44 @@ class CRAFTAgent(nnx.Module):
         """
         output = generate(representation, actor, states, goals, self.actor_inputs)
         target = z_data if actor.output_space == "latent" else actions
-        if self.guidance == "none":
-            loss, (q_loss, bc) = actor_loss(None, output, target, self.bc_weight)
-            return loss, {"q_loss": q_loss, "bc": bc}
-        score = self.guided_score(representation, states, output, goals)
-        data_score = jax.lax.stop_gradient(representation.score(states, z_data, goals))
+        score = None
+        if self.guidance != "none":
+            score = self.guided_score(representation, states, output, goals)
         weights = None
         info = {}
+        if score is not None or self.bc_weighting == "advantage":
+            data_score = jax.lax.stop_gradient(
+                representation.score(states, z_data, goals)
+            )
         if self.bc_weighting == "advantage":
             beta, max_weight, baseline_kind = self.advantage
-            baseline = (
-                jax.lax.stop_gradient(score)
-                if baseline_kind == "actor"
-                else data_score.mean()
+            if self.value_baseline is not None:
+                baseline = self.value_baseline(jnp.concatenate((states, goals), -1))[
+                    :, 0
+                ]
+                weights, adv, clipped = dataset_advantage_weights(
+                    data_score, baseline, beta, max_weight
+                )
+                info["effective_weight_fraction"] = 1 / jnp.square(weights).mean()
+            else:
+                baseline = (
+                    jax.lax.stop_gradient(score)
+                    if baseline_kind == "actor"
+                    else data_score.mean()
+                )
+                weights, adv = advantage_weights(data_score, baseline, beta, max_weight)
+                clipped = (weights >= max_weight).mean()
+            info.update(
+                {
+                    "advantage": adv.mean(),
+                    "weight_mean": weights.mean(),
+                    "weight_clipped": clipped,
+                }
             )
-            weights, adv = advantage_weights(data_score, baseline, beta, max_weight)
-            info = {
-                "advantage": adv.mean(),
-                "weight_mean": weights.mean(),
-                "weight_clipped": (weights >= max_weight).mean(),
-            }
         loss, (q_loss, bc) = actor_loss(score, output, target, self.bc_weight, weights)
-        info.update(
-            {
-                "q_loss": q_loss,
-                "bc": bc,
-                # Guided minus dataset score (re-encoded guidance: real gain).
-                "score_gain": (score - data_score).mean(),
-            }
-        )
+        info.update({"q_loss": q_loss, "bc": bc})
+        if score is not None:
+            info["score_gain"] = (score - data_score).mean()
         return loss, info
 
     def actor_objective(self, actor, batch, z_data):
@@ -221,6 +250,16 @@ class CRAFTAgent(nnx.Module):
             )
         if stage != "representation":
             z_data = jax.lax.stop_gradient(z)
+            if self.value_baseline is not None:
+                g = batch["actor_goals"]
+                features = jnp.concatenate((s, g), -1)
+                target = self.representation.score(s, z_data, g)
+                value_loss, grads["value"] = nnx.value_and_grad(
+                    lambda model: expectile_loss(
+                        model(features)[:, 0], target, self.advantage_expectile
+                    )
+                )(self.value_baseline)
+                metrics["value/loss_train"] = value_loss
             (_, actor_metrics), grads["actor"] = nnx.value_and_grad(
                 lambda model: self.actor_objective(model, batch, z_data),
                 has_aux=True,
@@ -234,6 +273,8 @@ class CRAFTAgent(nnx.Module):
             )
         if "actor" in grads:
             self.actor_optimizer.update(self.actor, grads["actor"])
+        if "value" in grads:
+            self.value_optimizer.update(self.value_baseline, grads["value"])
         self.step[...] += 1
         return metrics, finite
 
@@ -393,6 +434,14 @@ class CRAFTAgent(nnx.Module):
         if self.bc_weighting == "advantage":
             metrics["actor/weight_mean"] = actor_info["weight_mean"]
             metrics["actor/weight_clipped"] = actor_info["weight_clipped"]
+        if self.value_baseline is not None:
+            value = self.value_baseline(jnp.concatenate((s, actor_goals), -1))[:, 0]
+            metrics["value/loss"] = expectile_loss(
+                value, score_data, self.advantage_expectile
+            )
+            metrics["actor/effective_weight_fraction"] = actor_info[
+                "effective_weight_fraction"
+            ]
         for offset, horizon in horizon_batches.items():
             horizon_logits = rep.logits(
                 rep.phi(horizon["observations"], horizon["action_chunks"]),

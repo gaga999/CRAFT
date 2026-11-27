@@ -21,6 +21,22 @@ def advantage_weights(data_score, baseline, beta, max_weight):
     return weights, advantage
 
 
+def dataset_advantage_weights(data_score, baseline, beta, max_weight):
+    """Mean-one BC weights from detached dataset scores and value predictions."""
+    scale = jnp.abs(data_score).mean() + 1e-6
+    advantage = jax.lax.stop_gradient((data_score - baseline) / scale)
+    cap = jnp.log(max_weight)
+    logits = jnp.minimum(beta * advantage, cap)
+    weights = logits.size * jax.nn.softmax(logits)
+    return weights, advantage, (logits >= cap).mean()
+
+
+def expectile_loss(prediction, target, expectile):
+    residual = jax.lax.stop_gradient(target) - prediction
+    weight = jnp.where(residual > 0, expectile, 1 - expectile)
+    return (weight * jnp.square(residual)).mean()
+
+
 def actor_loss(score, prediction, target, bc_weight, weights=None):
     """Compare [B, H, D] predictions and targets. A None score disables Q."""
     if prediction.shape != target.shape or prediction.ndim != 3:

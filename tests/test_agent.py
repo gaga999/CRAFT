@@ -14,7 +14,7 @@ from craft.agents.craft import STAGES, CRAFTAgent
 from craft.config import load_config
 from craft.data.offline import OfflineDataset, synthetic_dataset
 from craft.evaluators.rollout import evaluate_rollouts
-from craft.losses.actor import actor_loss, advantage_weights
+from craft.losses.actor import actor_loss, advantage_weights, dataset_advantage_weights
 from craft.losses.contrastive import contrastive_loss, pairwise_auc
 from craft.losses.reconstruction import reconstruction_mse
 from craft.models.tokens import MixerBlock
@@ -602,6 +602,58 @@ class OptionTests(unittest.TestCase):
             self.assertIn("actor/weight_clipped_train", metrics)
             val = agent.validation_metrics(self.b, jax.random.key(0), {})
             self.assertIn("actor/weight_mean_val", val)
+
+    def test_dataset_advantage_updates_actor_without_critic_gradient(self):
+        agent = variant(
+            self.c,
+            guidance="none",
+            bc_weighting="advantage",
+            advantage_baseline="expectile",
+            advantage_beta=3.0,
+        )
+        s, a, g = (
+            self.b[key] for key in ("observations", "action_chunks", "actor_goals")
+        )
+        rep = agent.representation
+        z = rep.latent(s, a)
+        data_score = rep.score(s, z, g)
+        baseline = agent.value_baseline(jnp.concatenate((s, g), -1))[:, 0]
+        weights, _, _ = dataset_advantage_weights(
+            data_score,
+            baseline,
+            3.0,
+            self.c["advantage_max_weight"],
+        )
+        np.testing.assert_allclose(weights.mean(), 1.0)
+
+        def objective(actor):
+            return agent.actor_terms(actor, rep, s, g, z, a)[0]
+
+        def imitation(actor):
+            return jnp.mean(weights * jnp.square(actor(s, g) - z).mean((1, 2)))
+
+        actual = jax.tree.leaves(nnx.grad(objective)(agent.actor))
+        expected = jax.tree.leaves(nnx.grad(imitation)(agent.actor))
+        for a_grad, bc_grad in zip(actual, expected, strict=True):
+            np.testing.assert_allclose(a_grad, bc_grad, atol=1e-7, rtol=1e-5)
+
+        old_value = pure_state(agent.value_baseline)
+        old_rep = pure_state(rep)
+        metrics = agent.update(self.b, stage="actor")
+        self.assertTrue(bool(metrics["numerics/finite"]))
+        self.assertEqual(float(metrics["actor/q_loss_train"]), 0.0)
+        self.assertIn("value/loss_train", metrics)
+        self.assertFalse(equal(old_value, pure_state(agent.value_baseline)))
+        self.assertTrue(equal(old_rep, pure_state(agent.representation)))
+        val = agent.validation_metrics(self.b, jax.random.key(0), {})
+        self.assertEqual(float(val["balance/q_to_bc_val"]), 0.0)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "checkpoint.msgpack"
+            save_checkpoint(path, agent=agent, run_state={})
+            other = nnx.clone(agent)
+            other.update(self.b, stage="actor")
+            restore_checkpoint(path, agent=other)
+            self.assertTrue(equal(pure_state(agent), pure_state(other)))
 
 
 class ActorOutputTests(unittest.TestCase):
