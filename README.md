@@ -40,6 +40,19 @@ default) and never updates the representation. The actor only imitates dataset
 targets, with detached clipped exponential weights normalized to batch mean
 one. This keeps the CRL critic objective and uses no TD backup.
 
+The puzzle guidance comparison uses one config with four variants:
+`baseline`, `bc_only`, `latent`, and `latent_awr`. On a CUDA host, use the
+launcher with a W&B entity and GPU selection:
+
+```bash
+WANDB_ENTITY=LACRL CUDA_VISIBLE_DEVICES=0 scripts/run_puzzle_guidance.sh latent_awr
+```
+
+Each variant starts from scratch with seed 0, one million joint updates, and
+two executed steps per predicted five-step chunk. The W&B name includes the
+variant and current Git revision. Append `--dry-run` to print the resolved
+config without starting training.
+
 ### GPU (NVIDIA Linux)
 
 ```bash
