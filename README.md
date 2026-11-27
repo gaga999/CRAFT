@@ -42,11 +42,13 @@ one. This keeps the CRL critic objective and uses no TD backup.
 
 The puzzle guidance comparison uses four variants (`baseline`, `bc_only`,
 `latent`, and `latent_awr`). The launcher defaults to 3×3. Set
-`PUZZLE_SIZE=4x4` for the 4×4 noisy dataset:
+`PUZZLE_SIZE=4x4` for the 4×4 noisy dataset. Set `CRAFT_ENV` to select
+`puzzle-3x3-play-v0`, `puzzle-4x4-play-v0`, or `cube-double-noisy-v0`:
 
 ```bash
 WANDB_ENTITY=LACRL CUDA_VISIBLE_DEVICES=0 scripts/run_puzzle_guidance.sh latent_awr
 WANDB_ENTITY=LACRL CUDA_VISIBLE_DEVICES=0 PUZZLE_SIZE=4x4 scripts/run_puzzle_guidance.sh latent_awr
+WANDB_ENTITY=LACRL CUDA_VISIBLE_DEVICES=0 CRAFT_ENV=puzzle-4x4-play-v0 scripts/run_puzzle_guidance.sh latent_awr
 ```
 
 Each variant starts from scratch with seed 0, one million joint updates, and

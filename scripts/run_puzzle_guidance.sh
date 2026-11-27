@@ -29,20 +29,22 @@ case "$variant" in
 esac
 shift
 
-puzzle_size="${PUZZLE_SIZE:-3x3}"
-case "$puzzle_size" in
-    3x3|4x4) ;;
+environment="${CRAFT_ENV:-puzzle-${PUZZLE_SIZE:-3x3}-noisy-v0}"
+case "$environment" in
+    puzzle-3x3-noisy-v0|puzzle-4x4-noisy-v0|puzzle-3x3-play-v0|puzzle-4x4-play-v0|cube-double-noisy-v0) ;;
     *)
-        echo "PUZZLE_SIZE must be 3x3 or 4x4" >&2
+        echo "Unsupported guidance experiment environment: $environment" >&2
         exit 2
         ;;
 esac
+config="${environment%-v0}"
+config="${config//-/_}"
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 revision="$(git rev-parse --short=4 HEAD)"
 export JAX_PLATFORMS=cuda
 
 exec uv run --locked --extra cuda craft \
-    --config "configs/experiment/puzzle_${puzzle_size}_noisy.yaml" \
-    --name "puzzle-${puzzle_size}-noisy-v0-${variant}-${revision}" \
+    --config "configs/experiment/${config}.yaml" \
+    --name "${environment}-${variant}-${revision}" \
     "$@" "${overrides[@]}"

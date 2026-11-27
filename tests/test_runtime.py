@@ -42,11 +42,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(
             [p.stem for p in paths],
             [
+                "cube_double_noisy",
                 "cube_double_play",
                 "cube_single_noisy",
                 "pointmaze_medium",
                 "puzzle_3x3_noisy",
+                "puzzle_3x3_play",
                 "puzzle_4x4_noisy",
+                "puzzle_4x4_play",
                 "smoke",
             ],
         )
