@@ -157,6 +157,10 @@ class CRAFTAgent(nnx.Module):
         matching the actor's output space.
         """
         output = generate(representation, actor, states, goals, self.actor_inputs)
+        target = z_data if actor.output_space == "latent" else actions
+        if self.guidance == "none":
+            loss, (q_loss, bc) = actor_loss(None, output, target, self.bc_weight)
+            return loss, {"q_loss": q_loss, "bc": bc}
         score = self.guided_score(representation, states, output, goals)
         data_score = jax.lax.stop_gradient(representation.score(states, z_data, goals))
         weights = None
@@ -174,7 +178,6 @@ class CRAFTAgent(nnx.Module):
                 "weight_mean": weights.mean(),
                 "weight_clipped": (weights >= max_weight).mean(),
             }
-        target = z_data if actor.output_space == "latent" else actions
         loss, (q_loss, bc) = actor_loss(score, output, target, self.bc_weight, weights)
         info.update(
             {

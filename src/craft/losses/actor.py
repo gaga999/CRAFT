@@ -22,11 +22,13 @@ def advantage_weights(data_score, baseline, beta, max_weight):
 
 
 def actor_loss(score, prediction, target, bc_weight, weights=None):
-    """`prediction`, `target`: [B, H, Z] latents or [B, H, A] action chunks."""
+    """Compare [B, H, D] predictions and targets. A None score disables Q."""
     if prediction.shape != target.shape or prediction.ndim != 3:
         raise ValueError("BC prediction and target must share a [B, H, D] shape")
-    scale = jax.lax.stop_gradient(jnp.abs(score).mean() + 1e-6)
-    q_loss = -score.mean() / scale
+    q_loss = jnp.zeros((), dtype=prediction.dtype)
+    if score is not None:
+        scale = jax.lax.stop_gradient(jnp.abs(score).mean() + 1e-6)
+        q_loss = -score.mean() / scale
     per_sample = jnp.square(prediction - jax.lax.stop_gradient(target)).mean((1, 2))
     if weights is not None:
         per_sample = jax.lax.stop_gradient(weights) * per_sample

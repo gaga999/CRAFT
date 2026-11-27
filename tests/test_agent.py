@@ -682,6 +682,27 @@ class ActorOutputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shape"):
             actor_loss(info["q_loss"], z_hat, a, 1.0)
 
+    def test_unguided_actor_optimizes_only_behavior_cloning(self):
+        s, a, g = self.inputs()
+        self.latent.guidance = "none"
+        rep = self.latent.representation
+        z = rep.latent(s, a)
+        actor = self.latent.actor
+        loss, info = self.latent.actor_terms(actor, rep, s, g, z, a)
+        np.testing.assert_allclose(loss, self.latent.bc_weight * info["bc"])
+        self.assertEqual(float(info["q_loss"]), 0.0)
+
+        def objective(model):
+            return self.latent.actor_terms(model, rep, s, g, z, a)[0]
+
+        def bc_objective(model):
+            return self.latent.bc_weight * jnp.square(model(s, g) - z).mean()
+
+        actual = jax.tree.leaves(nnx.grad(objective)(actor))
+        expected = jax.tree.leaves(nnx.grad(bc_objective)(actor))
+        for a_grad, bc_grad in zip(actual, expected, strict=True):
+            np.testing.assert_allclose(a_grad, bc_grad, atol=1e-7, rtol=1e-5)
+
     def test_action_gradients_pass_the_encoder_but_not_the_decoder(self):
         s, a, g = self.inputs()
 

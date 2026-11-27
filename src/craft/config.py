@@ -168,7 +168,7 @@ def validate_agent(config):
     choices = {
         "similarity": ("cosine", "dot"),
         "actor_output": ("latent", "action"),
-        "guidance": ("reencoded", "latent"),
+        "guidance": ("reencoded", "latent", "none"),
         "bc_weighting": ("none", "advantage"),
         "advantage_baseline": ("actor", "batch"),
     }
@@ -179,6 +179,8 @@ def validate_agent(config):
         raise ValueError(
             "agent.guidance=latent scores the actor's latent, which agent.actor_output=action does not produce; use guidance=reencoded"
         )
+    if config["guidance"] == "none" and config["bc_weighting"] != "none":
+        raise ValueError("agent.guidance=none requires agent.bc_weighting=none")
     inputs = config["actor_inputs"]
     if len(set(inputs)) != len(inputs) or not set(inputs) <= {
         "goal_embedding",

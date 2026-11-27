@@ -31,6 +31,9 @@ The W&B display name defaults to the session directory name; set it with
 uv run craft --config configs/experiment/cube_double_play.yaml --name awbc-actor agent.bc_weighting=advantage
 ```
 
+Set `agent.guidance=none` for an unweighted BC actor. The joint stage still
+trains the representation and decoder, and a latent actor clones dataset latents.
+
 ### GPU (NVIDIA Linux)
 
 ```bash
