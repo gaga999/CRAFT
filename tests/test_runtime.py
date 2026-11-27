@@ -46,6 +46,7 @@ class ConfigTests(unittest.TestCase):
                 "cube_single_noisy",
                 "pointmaze_medium",
                 "puzzle_3x3_noisy",
+                "puzzle_4x4_noisy",
                 "smoke",
             ],
         )

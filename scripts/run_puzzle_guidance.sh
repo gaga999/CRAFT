@@ -29,11 +29,20 @@ case "$variant" in
 esac
 shift
 
+puzzle_size="${PUZZLE_SIZE:-3x3}"
+case "$puzzle_size" in
+    3x3|4x4) ;;
+    *)
+        echo "PUZZLE_SIZE must be 3x3 or 4x4" >&2
+        exit 2
+        ;;
+esac
+
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 revision="$(git rev-parse --short=4 HEAD)"
 export JAX_PLATFORMS=cuda
 
 exec uv run --locked --extra cuda craft \
-    --config configs/experiment/puzzle_3x3_noisy.yaml \
-    --name "puzzle-3x3-noisy-v0-${variant}-${revision}" \
+    --config "configs/experiment/puzzle_${puzzle_size}_noisy.yaml" \
+    --name "puzzle-${puzzle_size}-noisy-v0-${variant}-${revision}" \
     "$@" "${overrides[@]}"
