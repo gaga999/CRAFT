@@ -30,6 +30,7 @@ class AgentConfig:
     # Actor.
     actor_width: int = 256
     actor_depth: int = 3
+    actor_dropout: float = 0.0
     actor_inputs: list[str] = field(default_factory=list)
     actor_output: str = "latent"
     guidance: str = "reencoded"
@@ -166,6 +167,9 @@ def validate_agent(config):
     ):
         finite_float(config[key], f"agent.{key}", strict=False)
     finite_float(config["max_scale"], "agent.max_scale", 1)
+    finite_float(config["actor_dropout"], "agent.actor_dropout", strict=False)
+    if config["actor_dropout"] >= 1:
+        raise ValueError("agent.actor_dropout must be below 1")
     finite_float(
         config["advantage_max_weight"], "agent.advantage_max_weight", 1, strict=False
     )
@@ -205,7 +209,11 @@ def validate_agent(config):
         )
 
 
-LEGACY_AGENT_DEFAULTS = {"actor_output": "latent", "advantage_expectile": 0.7}
+LEGACY_AGENT_DEFAULTS = {
+    "actor_output": "latent",
+    "advantage_expectile": 0.7,
+    "actor_dropout": 0.0,
+}
 LEGACY_DATA_DEFAULTS = {
     "long_goal_discount": None,
     "long_goal_fraction": 0.0,

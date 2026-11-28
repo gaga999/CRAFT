@@ -183,8 +183,10 @@ class ChunkActor(nnx.Module):
             rngs=rngs,
         )
 
-    def __call__(self, states, goals, condition=None):
+    def __call__(self, states, goals, condition=None, *, dropout_key=None, dropout=0.0):
         parts = [states, goals] + ([] if condition is None else [condition])
-        out = self.network(jnp.concatenate(parts, -1))
+        out = self.network(
+            jnp.concatenate(parts, -1), dropout_key=dropout_key, dropout=dropout
+        )
         out = out.reshape(states.shape[0], *self.shape)
         return normalize_latent(out) if self.output_space == "latent" else jnp.tanh(out)

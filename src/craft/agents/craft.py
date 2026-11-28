@@ -41,7 +41,7 @@ from craft.models.representation import (
     Representation,
     normalize_latent,
 )
-from craft.policies.chunk import act, executed_chunk, generate
+from craft.policies.chunk import act, actor_condition, executed_chunk, generate
 
 STAGES = ("representation", "actor", "joint")
 
@@ -97,6 +97,7 @@ class CRAFTAgent(nnx.Module):
         self.latent_noise = config["latent_noise"]
         self.guidance = config["guidance"]
         self.actor_inputs = tuple(config["actor_inputs"])
+        self.actor_dropout = config["actor_dropout"]
         self.bc_weighting = config["bc_weighting"]
         self.advantage = (
             config["advantage_beta"],
@@ -170,13 +171,27 @@ class CRAFTAgent(nnx.Module):
             states, representation.latent(states, output), goals
         )
 
-    def actor_terms(self, actor, representation, states, goals, z_data, actions):
+    def actor_terms(
+        self, actor, representation, states, goals, z_data, actions, *, dropout_key=None
+    ):
         """Actor loss on (s, g); shared by train and val.
 
         BC targets the dataset latent `z_data` or the dataset chunk `actions`,
         matching the actor's output space.
         """
-        output = generate(representation, actor, states, goals, self.actor_inputs)
+        if dropout_key is None:
+            output = generate(representation, actor, states, goals, self.actor_inputs)
+        else:
+            condition = actor_condition(
+                representation, states, goals, self.actor_inputs
+            )
+            output = actor(
+                states,
+                goals,
+                condition,
+                dropout_key=dropout_key,
+                dropout=self.actor_dropout,
+            )
         target = z_data if actor.output_space == "latent" else actions
         score = None
         if self.guidance != "none":
@@ -219,6 +234,11 @@ class CRAFTAgent(nnx.Module):
         return loss, info
 
     def actor_objective(self, actor, batch, z_data):
+        key = None
+        if self.actor_dropout:
+            key = jax.random.fold_in(
+                jax.random.fold_in(self.rngs.updates.key[...], 301), self.step[...]
+            )
         loss, info = self.actor_terms(
             actor,
             self.representation,
@@ -226,6 +246,7 @@ class CRAFTAgent(nnx.Module):
             batch["actor_goals"],
             z_data,
             batch["action_chunks"],
+            dropout_key=key,
         )
         return loss, {f"actor/{k}_train": v for k, v in info.items()}
 
