@@ -17,6 +17,7 @@ def train_offline(
     prefetch_batches=4,
     device_prefetch=2,
     steps_per_call=1,
+    goal_schedule=None,
 ):
     """Train through `stages`, dispatching up to `steps_per_call` updates at once.
 
@@ -42,6 +43,8 @@ def train_offline(
         workers=workers,
         prefetch_batches=prefetch_batches,
         device_prefetch=device_prefetch,
+        start_step=start,
+        goal_schedule=goal_schedule,
     ) as batches:
         for stage in stages:
             stop = min(end, offset + stage["steps"])
@@ -62,6 +65,7 @@ def train_offline(
                         raise FloatingPointError(
                             "Rejected nonfinite batch, loss, or gradient; state was not updated"
                         )
+                    metrics.update(batches.sampling_metrics)
                     batches.accept()
                 except BaseException:
                     if batches.pending and int(agent.step[...]) != step:

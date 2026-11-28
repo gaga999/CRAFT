@@ -6,7 +6,7 @@ from pathlib import Path
 
 from craft.agents.craft import CRAFTAgent
 from craft.config import upgrade_saved_config, validate_config
-from craft.data.offline import OfflineDataset, synthetic_dataset
+from craft.data.offline import OfflineDataset, ValueGoalSchedule, synthetic_dataset
 from craft.envs.factory import make_env, make_env_and_datasets
 from craft.evaluators.rollout import evaluate_rollouts
 from craft.trainers.offline import train_offline
@@ -264,6 +264,15 @@ def run_experiment(
             if step % config["train"]["save_interval"] == 0:
                 save()
 
+        sampler = config["data"]
+        goal_schedule = None
+        if sampler["long_goal_discount"] is not None:
+            goal_schedule = ValueGoalSchedule(
+                sampler["long_goal_discount"],
+                sampler["long_goal_fraction"],
+                sampler["long_goal_ramp_steps"],
+                config["seed"],
+            )
         try:
             train_offline(
                 agent,
@@ -275,6 +284,7 @@ def run_experiment(
                 workers=config["data"]["workers"],
                 prefetch_batches=config["data"]["prefetch_batches"],
                 device_prefetch=config["data"]["device_prefetch"],
+                goal_schedule=goal_schedule,
                 # Every log/eval/save step is a chunk end, so callbacks are unchanged.
                 steps_per_call=min(
                     100,

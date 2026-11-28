@@ -56,6 +56,14 @@ two executed steps per predicted five-step chunk. The W&B name includes the
 variant and current Git revision. Append `--dry-run` to print the resolved
 config without starting training.
 
+To vary the critic's positive-goal horizons, set `data.long_goal_discount` and
+`data.long_goal_fraction`. The sampler replaces that fraction of critic
+goals with draws from the longer geometric distribution. For a linear
+curriculum, set `data.long_goal_ramp_steps` to ramp the fraction from zero to
+the configured fraction, then hold it there. The schedule uses the absolute
+training step and clips samples at episode boundaries. Actor goals and
+validation sampling follow their original distributions.
+
 ### GPU (NVIDIA Linux)
 
 ```bash

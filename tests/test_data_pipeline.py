@@ -15,7 +15,7 @@ from ogbench.utils import load_dataset
 
 from craft.config import load_config
 from craft.data.loading import load_ogbench_datasets, load_split
-from craft.data.offline import OfflineDataset, synthetic_dataset
+from craft.data.offline import OfflineDataset, ValueGoalSchedule, synthetic_dataset
 from craft.data.prefetch import PrefetchBatches
 from craft.envs.factory import make_env_and_datasets
 from craft.experiments import check_restore
@@ -215,6 +215,36 @@ class PrefetchTests(unittest.TestCase):
             resumed.accept()
         self.assertEqual(ds.rng.bit_generator.state, reference.rng.bit_generator.state)
 
+    def test_goal_schedule_uses_absolute_step_without_changing_actor_samples(self):
+        ds, reference = source(5), source(5)
+        initial_rng_state = deepcopy(ds.rng.bit_generator.state)
+        schedule = ValueGoalSchedule(0.99, 0.75, 12, seed=5)
+        self.assertEqual(schedule.fraction_at(0), 0)
+        self.assertEqual(schedule.fraction_at(20), 0.75)
+        with PrefetchBatches(
+            ds, 64, 6, workers=3, start_step=5, goal_schedule=schedule
+        ) as batches:
+            first = next(batches)
+            reference_batch = reference.sample(64)
+            for key in ("observations", "action_chunks", "actor_goals"):
+                np.testing.assert_array_equal(first[key], reference_batch[key])
+            self.assertFalse(
+                np.array_equal(first["value_goals"], reference_batch["value_goals"])
+            )
+            self.assertEqual(ds.rng.bit_generator.state, initial_rng_state)
+            batches.accept()
+            self.assertEqual(
+                ds.rng.bit_generator.state, reference.rng.bit_generator.state
+            )
+            pending = next(batches)
+            metrics = batches.sampling_metrics
+            self.assertEqual(metrics["data/long_goal_fraction_train"], 0.375)
+        with PrefetchBatches(
+            ds, 64, 1, workers=0, start_step=6, goal_schedule=schedule
+        ) as resumed:
+            assert_batches(self, next(resumed), pending)
+            self.assertEqual(resumed.sampling_metrics, metrics)
+
     def test_workers_actually_gather_concurrently(self):
         ds = source()
         gather = ds.gather
@@ -333,7 +363,14 @@ class SchedulingTests(unittest.TestCase):
                 load_config("configs/experiment/smoke.yaml", [override])
         config = load_config("configs/experiment/smoke.yaml")
         saved = {"step": 0, "config": deepcopy(config)}
-        for key in ("workers", "prefetch_batches", "device_prefetch"):
+        for key in (
+            "workers",
+            "prefetch_batches",
+            "device_prefetch",
+            "long_goal_discount",
+            "long_goal_fraction",
+            "long_goal_ramp_steps",
+        ):
             del saved["config"]["data"][key]
         check_restore(config, saved, evaluate=False)
         config["data"]["workers"] = 4

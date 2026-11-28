@@ -57,6 +57,9 @@ class DataConfig:
     synthetic: bool = False
     batch_size: int = 256
     discount: float = 0.95
+    long_goal_discount: float | None = None
+    long_goal_fraction: float = 0.0
+    long_goal_ramp_steps: int = 0
     workers: int = 2
     prefetch_batches: int = 4
     device_prefetch: int = 2
@@ -203,11 +206,20 @@ def validate_agent(config):
 
 
 LEGACY_AGENT_DEFAULTS = {"actor_output": "latent", "advantage_expectile": 0.7}
+LEGACY_DATA_DEFAULTS = {
+    "long_goal_discount": None,
+    "long_goal_fraction": 0.0,
+    "long_goal_ramp_steps": 0,
+}
 
 
 def upgrade_saved_config(config):
-    """A saved run's config with agent keys it predates filled by their legacy value."""
-    return {**config, "agent": {**LEGACY_AGENT_DEFAULTS, **config["agent"]}}
+    """Fill fields that older saved runs predate."""
+    return {
+        **config,
+        "agent": {**LEGACY_AGENT_DEFAULTS, **config["agent"]},
+        "data": {**LEGACY_DATA_DEFAULTS, **config["data"]},
+    }
 
 
 def load_config(path, overrides=()):
@@ -236,6 +248,9 @@ def load_config(path, overrides=()):
                 raise ValueError(f"Expected numeric configuration, got {source!r}")
 
     verify_types(raw, config)
+    raw_long_discount = raw.get("data", {}).get("long_goal_discount")
+    if raw_long_discount is not None and type(raw_long_discount) not in (float, int):
+        raise ValueError("data.long_goal_discount must be numeric")
     validate_config(config)
     for key in ("output_dir",):
         config[key] = str(Path(config[key]).expanduser().resolve())
@@ -262,6 +277,23 @@ def validate_config(config):
     finite_float(config["data"]["discount"], "data.discount")
     if config["data"]["discount"] >= 1:
         raise ValueError("data.discount must be < 1")
+    data = config["data"]
+    long_discount = data["long_goal_discount"]
+    fraction = data["long_goal_fraction"]
+    ramp_steps = data["long_goal_ramp_steps"]
+    positive_int(ramp_steps, "data.long_goal_ramp_steps", 0)
+    finite_float(fraction, "data.long_goal_fraction", strict=False)
+    if fraction > 1:
+        raise ValueError("data.long_goal_fraction must be <= 1")
+    if long_discount is None:
+        if fraction or ramp_steps:
+            raise ValueError("Long-goal sampling requires data.long_goal_discount")
+    else:
+        finite_float(long_discount, "data.long_goal_discount", data["discount"])
+        if long_discount >= 1 or not fraction:
+            raise ValueError(
+                "Long-goal sampling requires discount < 1 and fraction > 0"
+            )
     if not config["train"]["stages"]:
         raise ValueError("At least one training stage is required")
     for stage in config["train"]["stages"]:

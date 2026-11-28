@@ -1,8 +1,31 @@
 """Episode-safe sampling from resident regular or compact OGBench arrays."""
 
 import hashlib
+from dataclasses import dataclass
 
 import numpy as np
+
+
+@dataclass(frozen=True)
+class ValueGoalSchedule:
+    """Mix the original geometric draws with a longer geometric horizon."""
+
+    long_discount: float
+    long_fraction: float
+    ramp_steps: int
+    seed: int
+
+    def fraction_at(self, step):
+        if not self.ramp_steps:
+            return self.long_fraction
+        return self.long_fraction * min(step / self.ramp_steps, 1.0)
+
+    def mix_offsets(self, short, step):
+        # Index the independent stream by the absolute update index so worker
+        # timing, speculative prefetch, and resume cannot change schedules.
+        rng = np.random.default_rng(np.random.SeedSequence([self.seed, 201, step]))
+        long = rng.geometric(1 - self.long_discount, short.size)
+        return np.where(rng.random(short.size) < self.fraction_at(step), long, short)
 
 
 class OfflineDataset:
@@ -92,7 +115,7 @@ class OfflineDataset:
                 )
         return h.hexdigest()
 
-    def sample_indices(self, batch_size, *, rng=None):
+    def sample_indices(self, batch_size, *, rng=None, goal_schedule=None, step=0):
         """Plan RNG draws serially; workers only gather immutable index plans."""
         if type(batch_size) is not int or batch_size < 2:
             raise ValueError("Contrastive learning needs batch_size >= 2")
@@ -100,9 +123,10 @@ class OfflineDataset:
         i = rng.choice(self.valid, batch_size)
         # Future offsets are at least one. The last future state comes from next_observations.
         remaining = self.episode_ends[np.searchsorted(self.episode_ends, i)] - i + 1
-        value_offset = np.minimum(
-            rng.geometric(1 - self.discount, batch_size), remaining
-        )
+        value_offset = rng.geometric(1 - self.discount, batch_size)
+        if goal_schedule is not None:
+            value_offset = goal_schedule.mix_offsets(value_offset, step)
+        value_offset = np.minimum(value_offset, remaining)
         # Retain this draw even when actor goals are omitted from model input.
         actor_offset = rng.integers(1, remaining + 1)
         return i, i + value_offset - 1, i + actor_offset - 1

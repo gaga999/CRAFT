@@ -15,6 +15,7 @@ import jax.numpy as jnp
 class PreparedBatch:
     batch: dict
     rng_state: dict
+    sampling_metrics: dict
 
 
 @dataclass
@@ -40,6 +41,8 @@ class PrefetchBatches:
         workers=2,
         prefetch_batches=4,
         device_prefetch=2,
+        start_step=0,
+        goal_schedule=None,
     ):
         for name, value, minimum in (
             ("batch_size", batch_size, 2),
@@ -47,11 +50,13 @@ class PrefetchBatches:
             ("workers", workers, 0),
             ("prefetch_batches", prefetch_batches, 1),
             ("device_prefetch", device_prefetch, 1),
+            ("start_step", start_step, 0),
         ):
             if type(value) is not int or value < minimum:
                 raise ValueError(f"{name} must be an integer >= {minimum}")
         self.dataset, self.batch_size, self.count = dataset, batch_size, count
         self.workers, self.prefetch_batches = workers, prefetch_batches
+        self._plan_step, self._goal_schedule = start_step, goal_schedule
         self._rng = deepcopy(dataset.rng)
         # Capture the caller's device context before entering a background thread.
         self._device = jax.config.jax_default_device or jax.devices()[0]
@@ -73,8 +78,27 @@ class PrefetchBatches:
         return self
 
     def _plan(self):
-        indices = self.dataset.sample_indices(self.batch_size, rng=self._rng)
-        return indices, deepcopy(self._rng.bit_generator.state)
+        metrics = {}
+        if self._goal_schedule is None:
+            indices = self.dataset.sample_indices(self.batch_size, rng=self._rng)
+        else:
+            indices = self.dataset.sample_indices(
+                self.batch_size,
+                rng=self._rng,
+                goal_schedule=self._goal_schedule,
+                step=self._plan_step,
+            )
+            anchor, goal, _ = indices
+            offsets = goal - anchor + 1
+            metrics = {
+                "data/long_goal_fraction_train": self._goal_schedule.fraction_at(
+                    self._plan_step
+                ),
+                "data/value_goal_offset_mean_train": float(offsets.mean()),
+                "data/value_goal_offset_ge100_train": float((offsets >= 100).mean()),
+            }
+        self._plan_step += 1
+        return indices, deepcopy(self._rng.bit_generator.state), metrics
 
     def _gather(self, indices):
         # Actor goals (uniform future state) train the actor; value goals the critic.
@@ -98,21 +122,23 @@ class PrefetchBatches:
 
                 def submit():
                     nonlocal submitted
-                    indices, state = self._plan()
-                    pending.append((pool.submit(self._gather, indices), state))
+                    indices, state, metrics = self._plan()
+                    pending.append((pool.submit(self._gather, indices), state, metrics))
                     submitted += 1
 
                 for _ in range(min(self.prefetch_batches, self.count)):
                     submit()
                 while pending and not self._stop.is_set():
-                    future, state = pending.popleft()
+                    future, state, metrics = pending.popleft()
                     host_batch = future.result()
                     self._put(
-                        PreparedBatch(jax.device_put(host_batch, self._device), state)
+                        PreparedBatch(
+                            jax.device_put(host_batch, self._device), state, metrics
+                        )
                     )
                     if submitted < self.count and not self._stop.is_set():
                         submit()
-                for future, _ in pending:
+                for future, _, _ in pending:
                     future.cancel()
         except BaseException as exc:  # noqa: BLE001 -- propagate worker failures to the consumer
             self._put(WorkerFailure(exc))
@@ -132,9 +158,9 @@ class PrefetchBatches:
                             "Prefetch producer stopped without a batch"
                         ) from None
         else:
-            indices, state = self._plan()
+            indices, state, metrics = self._plan()
             item = PreparedBatch(
-                jax.device_put(self._gather(indices), self._device), state
+                jax.device_put(self._gather(indices), self._device), state, metrics
             )
         if isinstance(item, WorkerFailure):
             raise item.error
@@ -164,7 +190,9 @@ class PrefetchBatches:
         self._check_next(count)
         items = [self._next_item() for _ in range(count)]
         stacked = jax.tree.map(lambda *x: jnp.stack(x), *(i.batch for i in items))
-        self._current = PreparedBatch(stacked, items[-1].rng_state)
+        self._current = PreparedBatch(
+            stacked, items[-1].rng_state, items[-1].sampling_metrics
+        )
         self._current_count = count
         return stacked
 
@@ -178,6 +206,10 @@ class PrefetchBatches:
     @property
     def pending(self):
         return self._current is not None
+
+    @property
+    def sampling_metrics(self):
+        return self._current.sampling_metrics
 
     def close(self):
         self._stop.set()
