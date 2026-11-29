@@ -1,7 +1,21 @@
 """Task-local evaluation RNG and bounded episode-local chunk execution."""
 
+from unittest.mock import patch
+
 import jax
 import numpy as np
+
+
+def _reset_deterministic(env, *, seed, options):
+    """Reset env while seeding dynamic action_space properties (e.g. OGBench)."""
+    unwrapped = getattr(env, "unwrapped", env)
+    action_space = getattr(unwrapped, "action_space", None)
+    if action_space is not None and hasattr(action_space, "seed"):
+        action_space.seed(seed)
+        if isinstance(getattr(type(unwrapped), "action_space", None), property):
+            with patch.object(type(unwrapped), "action_space", new=action_space):
+                return env.reset(seed=seed, options=options)
+    return env.reset(seed=seed, options=options)
 
 
 def evaluate_rollouts(
@@ -23,10 +37,13 @@ def evaluate_rollouts(
         raise ValueError("Evaluation requires an environment time limit")
     for task_id in selected:
         successes = []
-        rng = engine.task_key(task_id)
+        task_rng = engine.task_key(task_id)
         for episode in range(episodes):
-            observation, info = env.reset(
-                seed=engine.episode_seed(task_id, episode), options={"task_id": task_id}
+            rng = jax.random.fold_in(task_rng, episode)
+            observation, info = _reset_deterministic(
+                env,
+                seed=engine.episode_seed(task_id, episode),
+                options={"task_id": task_id},
             )
             goal = info["goal"]
             if np.shape(goal) != np.shape(observation) or not np.isfinite(goal).all():
