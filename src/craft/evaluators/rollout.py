@@ -1,5 +1,6 @@
 """Task-local evaluation RNG and bounded episode-local chunk execution."""
 
+import random
 from unittest.mock import patch
 
 import jax
@@ -7,15 +8,23 @@ import numpy as np
 
 
 def _reset_deterministic(env, *, seed, options):
-    """Reset env while seeding dynamic action_space properties (e.g. OGBench)."""
-    unwrapped = getattr(env, "unwrapped", env)
-    action_space = getattr(unwrapped, "action_space", None)
-    if action_space is not None and hasattr(action_space, "seed"):
-        action_space.seed(seed)
-        if isinstance(getattr(type(unwrapped), "action_space", None), property):
-            with patch.object(type(unwrapped), "action_space", new=action_space):
-                return env.reset(seed=seed, options=options)
-    return env.reset(seed=seed, options=options)
+    """Reset env while seeding dynamic action_space properties and global RNGs."""
+    py_state = random.getstate()
+    np_state = np.random.get_state()
+    random.seed(seed)
+    np.random.seed(seed)
+    try:
+        unwrapped = getattr(env, "unwrapped", env)
+        action_space = getattr(unwrapped, "action_space", None)
+        if action_space is not None and hasattr(action_space, "seed"):
+            action_space.seed(seed)
+            if isinstance(getattr(type(unwrapped), "action_space", None), property):
+                with patch.object(type(unwrapped), "action_space", new=action_space):
+                    return env.reset(seed=seed, options=options)
+        return env.reset(seed=seed, options=options)
+    finally:
+        random.setstate(py_state)
+        np.random.set_state(np_state)
 
 
 def evaluate_rollouts(
