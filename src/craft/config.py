@@ -39,6 +39,8 @@ class AgentConfig:
     advantage_max_weight: float = 100.0
     advantage_baseline: str = "actor"
     # Objectives and optimization.
+    contrastive_loss: str = "binary_nce"
+    contrastive_symmetric: bool = False
     reconstruction_weight: float = 1.0
     latent_noise: float = 0.2
     learning_rate: float = 0.0003
@@ -167,6 +169,7 @@ def validate_agent(config):
     )
     choices = {
         "similarity": ("cosine", "dot"),
+        "contrastive_loss": ("binary_nce", "balanced_binary_nce", "infonce"),
         "actor_output": ("latent", "action"),
         "guidance": ("reencoded", "latent"),
         "bc_weighting": ("none", "advantage"),
@@ -175,6 +178,8 @@ def validate_agent(config):
     for key, allowed in choices.items():
         if config[key] not in allowed:
             raise ValueError(f"agent.{key} must be one of {allowed}")
+    if type(config["contrastive_symmetric"]) is not bool:
+        raise ValueError("agent.contrastive_symmetric must be a bool")
     if config["actor_output"] == "action" and config["guidance"] == "latent":
         raise ValueError(
             "agent.guidance=latent scores the actor's latent, which agent.actor_output=action does not produce; use guidance=reencoded"
@@ -189,7 +194,11 @@ def validate_agent(config):
         )
 
 
-LEGACY_AGENT_DEFAULTS = {"actor_output": "latent"}
+LEGACY_AGENT_DEFAULTS = {
+    "actor_output": "latent",
+    "contrastive_loss": "binary_nce",
+    "contrastive_symmetric": False,
+}
 
 
 def upgrade_saved_config(config):
