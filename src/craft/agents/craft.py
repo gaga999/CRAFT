@@ -92,6 +92,8 @@ class CRAFTAgent(nnx.Module):
             config["max_grad_norm"],
         )
         self.observation_dim, self.action_dim = observation_dim, action_dim
+        self.contrastive_loss = config["contrastive_loss"]
+        self.contrastive_symmetric = config["contrastive_symmetric"]
         self.reconstruction_weight = config["reconstruction_weight"]
         self.bc_weight = config["bc_weight"]
         self.latent_noise = config["latent_noise"]
@@ -149,7 +151,9 @@ class CRAFTAgent(nnx.Module):
         noisy = self.perturb(z, key)  # one sample shared by head and decoder
         phi = representation.embed(noisy, representation.state_features(s))
         crl = contrastive_loss(
-            representation.logits(phi, representation.goal(g), pairwise=True)
+            representation.logits(phi, representation.goal(g), pairwise=True),
+            self.contrastive_loss,
+            symmetric=self.contrastive_symmetric,
         )
         rec = reconstruction_mse(representation.decode(s, noisy), a)
         metrics = {"critic/loss_train": crl, "decoder/rec_train": rec}
@@ -398,7 +402,11 @@ class CRAFTAgent(nnx.Module):
         def crl_term(model):
             noisy = self.perturb(model.latent(s, a), key)
             phi = model.embed(noisy, model.state_features(s))
-            return contrastive_loss(model.logits(phi, model.goal(g), pairwise=True))
+            return contrastive_loss(
+                model.logits(phi, model.goal(g), pairwise=True),
+                self.contrastive_loss,
+                symmetric=self.contrastive_symmetric,
+            )
 
         def rec_term(model):
             prediction = model.decode(s, self.perturb(model.latent(s, a), key))
@@ -418,7 +426,9 @@ class CRAFTAgent(nnx.Module):
         _, actor_info = self.actor_terms(actor, rep, s, actor_goals, z, a)
 
         metrics = {
-            "critic/loss": contrastive_loss(logits),
+            "critic/loss": contrastive_loss(
+                logits, self.contrastive_loss, symmetric=self.contrastive_symmetric
+            ),
             "critic/top1": (logits.argmax(-1) == jnp.arange(n)).mean(),
             "critic/logit_positive": jnp.diag(logits).mean(),
             "critic/logit_negative": (logits * (1 - eye)).sum() / (n * (n - 1)),
@@ -434,6 +444,9 @@ class CRAFTAgent(nnx.Module):
             ),
             "decoder/rec_shuffled": reconstruction_mse(rep.decode(s, roll(z)), a),
             "latent/batch_std": z.std(0).mean(),
+            "decoder/data_cycle_mse": reconstruction_mse(
+                rep.latent(s, reconstruction), z
+            ),
             "actor/score_data": score_data.mean(),
             "actor/score_gain": (score_executed - score_data).mean(),
             "actor/action_mse_rel": reconstruction_mse(actions_hat, a)
@@ -447,9 +460,12 @@ class CRAFTAgent(nnx.Module):
         if actor.output_space == "latent":
             # Latent-only: direct vs executed score, distance from data
             # latents, and how far z_hat lies off the encoder's image.
-            metrics["actor/exploit_gap"] = (
-                rep.score(s, output, actor_goals) - score_executed
-            ).mean()
+            direct = rep.score(s, output, actor_goals)
+            gap = direct - score_executed
+            metrics["actor/exploit_gap"] = gap.mean()
+            metrics["actor/exploit_gap_abs"] = jnp.abs(gap).mean()
+            metrics["actor/score_direct"] = direct.mean()
+            metrics["actor/score_executed"] = score_executed.mean()
             metrics["actor/latent_mse"] = reconstruction_mse(output, z)
             metrics["actor/cycle_mse"] = reconstruction_mse(z_cycle, output)
         if self.bc_weighting == "advantage":

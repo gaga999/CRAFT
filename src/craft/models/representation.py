@@ -97,8 +97,14 @@ class Representation(nnx.Module):
         else:
             # Reference CRL scaling: the norms carry confidence; no temperature.
             self.dot_scale = 1 / math.sqrt(d)
-        # Optimal binary-NCE logit offset for 1 positive : B-1 negatives.
-        self.bias = nnx.Param(-jnp.log(jnp.array(batch_size - 1.0, jnp.float32)))
+        # Optimal binary-NCE logit offset for 1 positive : B-1 negatives;
+        # balanced binary NCE and InfoNCE start centered at 0.
+        bias_init = (
+            -jnp.log(jnp.array(batch_size - 1.0, jnp.float32))
+            if config["contrastive_loss"] == "binary_nce"
+            else jnp.array(0.0, jnp.float32)
+        )
+        self.bias = nnx.Param(bias_init)
 
     def _embedding(self, raw):
         return unit(raw) if self.similarity == "cosine" else raw

@@ -41,6 +41,8 @@ class AgentConfig:
     advantage_baseline: str = "actor"
     advantage_expectile: float = 0.7
     # Objectives and optimization.
+    contrastive_loss: str = "binary_nce"
+    contrastive_symmetric: bool = False
     reconstruction_weight: float = 1.0
     latent_noise: float = 0.2
     learning_rate: float = 0.0003
@@ -175,6 +177,7 @@ def validate_agent(config):
     )
     choices = {
         "similarity": ("cosine", "dot"),
+        "contrastive_loss": ("binary_nce", "balanced_binary_nce", "infonce"),
         "actor_output": ("latent", "action"),
         "guidance": ("reencoded", "latent", "none"),
         "bc_weighting": ("none", "advantage"),
@@ -183,6 +186,8 @@ def validate_agent(config):
     for key, allowed in choices.items():
         if config[key] not in allowed:
             raise ValueError(f"agent.{key} must be one of {allowed}")
+    if type(config["contrastive_symmetric"]) is not bool:
+        raise ValueError("agent.contrastive_symmetric must be a bool")
     if config["actor_output"] == "action" and config["guidance"] == "latent":
         raise ValueError(
             "agent.guidance=latent scores the actor's latent, which agent.actor_output=action does not produce; use guidance=reencoded"
@@ -213,6 +218,8 @@ LEGACY_AGENT_DEFAULTS = {
     "actor_output": "latent",
     "advantage_expectile": 0.7,
     "actor_dropout": 0.0,
+    "contrastive_loss": "binary_nce",
+    "contrastive_symmetric": False,
 }
 LEGACY_DATA_DEFAULTS = {
     "long_goal_discount": None,

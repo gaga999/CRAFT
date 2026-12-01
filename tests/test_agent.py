@@ -11,7 +11,7 @@ import numpy as np
 from flax import nnx
 
 from craft.agents.craft import STAGES, CRAFTAgent
-from craft.config import load_config
+from craft.config import load_config, upgrade_saved_config, validate_agent
 from craft.data.offline import OfflineDataset, synthetic_dataset
 from craft.evaluators.rollout import evaluate_rollouts
 from craft.losses.actor import actor_loss, advantage_weights, dataset_advantage_weights
@@ -159,10 +159,14 @@ VALIDATION_METRICS = {
         "decoder/rec_first",
         "decoder/rec_noisy",
         "decoder/rec_shuffled",
+        "decoder/data_cycle_mse",
         "latent/batch_std",
         "actor/score_data",
         "actor/score_gain",
         "actor/exploit_gap",
+        "actor/exploit_gap_abs",
+        "actor/score_direct",
+        "actor/score_executed",
         "actor/action_mse_rel",
         "actor/latent_mse",
         "actor/cycle_mse",
@@ -173,7 +177,15 @@ VALIDATION_METRICS = {
 }
 # Logged only for actor_output "latent" (they compare z_hat with latents).
 LATENT_ONLY_METRICS = {
-    f"actor/{name}_val" for name in ("exploit_gap", "latent_mse", "cycle_mse")
+    f"actor/{name}_val"
+    for name in (
+        "exploit_gap",
+        "exploit_gap_abs",
+        "score_direct",
+        "score_executed",
+        "latent_mse",
+        "cycle_mse",
+    )
 }
 TRAIN_METRICS = {
     f"{name}_train"
@@ -849,3 +861,81 @@ class ActorOutputTests(unittest.TestCase):
                     pure_state(self.action)["representation"],
                 )
             )
+
+
+class ContrastiveLossTests(unittest.TestCase):
+    def test_contrastive_loss_variants_and_symmetric(self):
+        logits = jnp.array(
+            [
+                [2.0, -1.0, 0.5],
+                [0.2, 1.5, -0.5],
+                [-1.5, 0.3, 1.0],
+            ],
+            dtype=jnp.float32,
+        )
+        n = logits.shape[0]
+        labels = 2 * jnp.eye(n) - 1
+        expected_binary = -jax.nn.log_sigmoid(labels * logits).sum(-1).mean()
+        np.testing.assert_allclose(
+            contrastive_loss(logits, "binary_nce"), expected_binary, rtol=1e-6
+        )
+
+        eye = jnp.eye(n)
+        pos = -jax.nn.log_sigmoid(jnp.diag(logits)).mean()
+        neg = (-jax.nn.log_sigmoid(-logits) * (1.0 - eye)).sum(-1).mean() / (n - 1)
+        expected_balanced = 0.5 * (pos + neg)
+        np.testing.assert_allclose(
+            contrastive_loss(logits, "balanced_binary_nce"),
+            expected_balanced,
+            rtol=1e-6,
+        )
+
+        expected_infonce = -jnp.diag(jax.nn.log_softmax(logits, axis=-1)).mean()
+        expected_infonce_t = -jnp.diag(jax.nn.log_softmax(logits.T, axis=-1)).mean()
+        np.testing.assert_allclose(
+            contrastive_loss(logits, "infonce"), expected_infonce, rtol=1e-6
+        )
+        np.testing.assert_allclose(
+            contrastive_loss(logits, "infonce", symmetric=True),
+            0.5 * (expected_infonce + expected_infonce_t),
+            rtol=1e-6,
+        )
+
+        with self.assertRaises(ValueError):
+            contrastive_loss(logits, "unknown")
+
+    def test_bias_init_and_agent_updates_across_losses(self):
+        cfg = load_config("configs/experiment/smoke.yaml")["agent"]
+        batch = seeded_source()[0].sample(4)
+        expected_bias = {
+            "binary_nce": -np.log(255.0),
+            "balanced_binary_nce": 0.0,
+            "infonce": 0.0,
+        }
+        for kind, target_bias in expected_bias.items():
+            agent = variant(cfg, contrastive_loss=kind, contrastive_symmetric=(kind == "infonce"))
+            np.testing.assert_allclose(
+                float(agent.representation.bias[...]), target_bias, atol=1e-6
+            )
+            train_metrics = agent.update(batch)
+            self.assertTrue(bool(train_metrics["numerics/finite"]))
+            val_metrics = agent.validation_metrics(batch, jax.random.key(0), {})
+            self.assertTrue(np.isfinite(float(val_metrics["balance/crl_to_rec_val"])))
+            self.assertEqual(set(val_metrics), VALIDATION_METRICS)
+
+    def test_contrastive_config_validation_and_upgrade(self):
+        full_cfg = load_config("configs/experiment/smoke.yaml")
+        with self.assertRaises(ValueError):
+            validate_agent({**full_cfg["agent"], "contrastive_loss": "softmax"})
+        with self.assertRaises(ValueError):
+            validate_agent({**full_cfg["agent"], "contrastive_symmetric": 1})
+        old_agent = {
+            k: v
+            for k, v in full_cfg["agent"].items()
+            if k not in ("contrastive_loss", "contrastive_symmetric")
+        }
+        upgraded = upgrade_saved_config({**full_cfg, "agent": old_agent})
+        self.assertEqual(upgraded["agent"]["contrastive_loss"], "binary_nce")
+        self.assertIs(upgraded["agent"]["contrastive_symmetric"], False)
+        validate_agent(upgraded["agent"])
+
