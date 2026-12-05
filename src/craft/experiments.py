@@ -32,9 +32,9 @@ def checkpoint_metadata(agent, config, training_engine, identity, environment):
     }
 
 
-# Goal distances (steps) for validation/crl/auc_<k>; offsets longer than every
-# episode are skipped.
-CRITIC_HORIZONS = (5, 20, 50, 100, 200)
+# Goal distances (steps) for critic/auc_<k>; offsets longer than every episode
+# are skipped. 500 and 1000 cover maze navigation goals.
+CRITIC_HORIZONS = (5, 20, 50, 100, 200, 500, 1000)
 
 
 def horizon_batches(dataset, batch_size):

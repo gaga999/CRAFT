@@ -23,7 +23,7 @@ def _infonce(logits):
     return -jnp.diag(jax.nn.log_softmax(logits, axis=-1)).mean()
 
 
-def contrastive_loss(logits, kind="binary_nce", *, symmetric=False):
+def contrastive_loss(logits, kind, *, symmetric=False):
     if kind == "binary_nce":
         fn = _binary_nce
     elif kind == "balanced_binary_nce":

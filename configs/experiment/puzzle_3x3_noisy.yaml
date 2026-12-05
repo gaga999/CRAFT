@@ -33,6 +33,9 @@ agent:
   advantage_beta: 1.0
   advantage_max_weight: 100.0
   advantage_baseline: actor
+  # contrastive_loss: balanced_binary_nce | binary_nce | infonce.
+  contrastive_loss: balanced_binary_nce
+  contrastive_symmetric: false
   reconstruction_weight: 1.0
   latent_noise: 0.2
   learning_rate: 0.0003

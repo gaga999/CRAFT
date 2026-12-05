@@ -42,8 +42,15 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(
             [p.stem for p in paths],
             [
+                "antmaze_giant_navigate",
+                "antmaze_large_navigate",
+                "antmaze_medium_navigate",
+                "antsoccer_arena_navigate",
                 "cube_double_play",
                 "cube_single_noisy",
+                "humanoidmaze_giant_navigate",
+                "humanoidmaze_large_navigate",
+                "humanoidmaze_medium_navigate",
                 "pointmaze_medium",
                 "puzzle_3x3_noisy",
                 "smoke",
@@ -69,8 +76,20 @@ class ConfigTests(unittest.TestCase):
                     agent["weight_decay"],
                     agent["actor_weight_decay"],
                     agent["actor_output"],
+                    agent["contrastive_loss"],
+                    agent["contrastive_symmetric"],
                 ),
-                (1.0, 0.2, "reencoded", 30.0, 0.01, 0.0, "latent"),
+                (
+                    3.0 if path.stem == "antsoccer_arena_navigate" else 1.0,
+                    0.2,
+                    "reencoded",
+                    30.0,
+                    0.01,
+                    0.0,
+                    "latent",
+                    "balanced_binary_nce",
+                    False,
+                ),
             )
 
     def test_actor_output_validation_and_legacy_default(self):

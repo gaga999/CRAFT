@@ -39,7 +39,8 @@ class AgentConfig:
     advantage_max_weight: float = 100.0
     advantage_baseline: str = "actor"
     # Objectives and optimization.
-    contrastive_loss: str = "binary_nce"
+    # Balanced binary NCE weighs the positive and the mean negative equally.
+    contrastive_loss: str = "balanced_binary_nce"
     contrastive_symmetric: bool = False
     reconstruction_weight: float = 1.0
     latent_noise: float = 0.2

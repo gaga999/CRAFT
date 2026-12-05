@@ -61,8 +61,13 @@ CUDA_VISIBLE_DEVICES=1 JAX_PLATFORMS=cuda XLA_PYTHON_CLIENT_MEM_FRACTION=.25 \
 | `cube_single_noisy.yaml` | `cube-single-noisy-v0` | main task | 1M |
 | `puzzle_3x3_noisy.yaml` | `puzzle-3x3-noisy-v0` | puzzle task | 1M |
 | `cube_double_play.yaml` | `cube-double-play-v0` | hard task | 1M |
+| `antmaze_{medium,large,giant}_navigate.yaml` | `antmaze-*-navigate-v0` | long-horizon locomotion (CRL-favourable) | 1M |
+| `humanoidmaze_{medium,large,giant}_navigate.yaml` | `humanoidmaze-*-navigate-v0` | high-dimensional locomotion (CRL-favourable) | 1M |
+| `antsoccer_arena_navigate.yaml` | `antsoccer-arena-navigate-v0` | two-phase locomotion (reach ball, carry it) | 1M |
 
-Settings and their evidence are in [method details](docs/method.md).
+Settings and their evidence are in [method details](docs/method.md); the
+locomotion settings and what to sweep if a run fails are in
+[locomotion configs](docs/method.md#locomotion-configs).
 
 ## Architecture
 
@@ -95,6 +100,8 @@ features. See [contracts](docs/interfaces.md) and [method decisions](docs/method
 | --- | --- | --- |
 | `<component>_width`, `<component>_depth` | component: `action_encoder`, `state_encoder`, `goal_encoder`, `head`, `decoder`, `actor` | Capacity per component (`decoder_width`; `action_encoder_depth` is Mixer blocks; others are MLP hidden layers). Defaults reproduce the earlier shared-width model |
 | `similarity` | `cosine` (default), `dot` | Critic logit form; `max_scale` applies to `cosine` only |
+| `contrastive_loss` | `balanced_binary_nce` (default), `binary_nce`, `infonce` | Critic objective. Balanced: `0.5 * (mean positive + mean negative)` sigmoid loss, bias initialized at 0. `binary_nce` sums the B-1 negatives per anchor (bias `-log(B-1)`); runs saved before this option load as `binary_nce` |
+| `contrastive_symmetric` | `false` (default), `true` | Also apply the loss over goals (logits transposed) and average |
 | `actor_inputs` | subset of `goal_embedding`, `state_embedding` | Extra detached actor inputs `psi(g)` and `e_s(s)` |
 | `actor_output` | `latent` (default), `action` | Actor generates `z_hat` for the decoder, or the tanh action chunk directly (BC on dataset chunks; requires `guidance: reencoded`). See [actor-output ablation](#actor-output-ablation) |
 | `bc_weighting` | `none` (default), `advantage` | Per-sample BC weight `w = min(exp(advantage_beta * A), advantage_max_weight)`, `A = (score(s, z_data, g) - baseline) / sg(mean abs score)` |
@@ -164,7 +171,7 @@ validation split, clean latents, computed at each log step).
 | critic | `loss_train` / `loss_val` | Generalization | gap widens: overfitting |
 | | `scale_train` (cosine) | Temperature | pinned at `max_scale` |
 | | `top1_val`, `logit_positive_val`, `logit_negative_val` | Ranking and calibration on the training goal distribution | positives drift down while train improves |
-| | `auc_<k>_val` (k = 5, 20, 50, 100, 200) | Effective horizon: true state k steps ahead vs other samples' goals | near 0.5 at the distances tasks need |
+| | `auc_<k>_val` (k = 5, 20, 50, 100, 200, 500, 1000) | Effective horizon: true state k steps ahead vs other samples' goals | near 0.5 at the distances tasks need |
 | | `action_effect_val`, `state_effect_val`, `action_to_state_effect_val` | Change of `phi` when actions or states are swapped | action effect near 0: critic ignores actions |
 | | `phi_norm_val`, `psi_norm_val` | Unnormalized embedding norms (confidence under `dot`) | growing without bound |
 | decoder | `rec_train` / `rec_val`, `rec_first_val` | Reconstruction (whole chunk, executed first step) | high |

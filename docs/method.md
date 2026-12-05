@@ -8,10 +8,11 @@ selected it; anything else is an unvalidated design choice.
 | Choice | Decision | Source / rationale |
 | --- | --- | --- |
 | Critic score | `exp(t) * unit(phi) . unit(psi) + b`, learned `t`, `b` | [SigLIP](https://github.com/google-research/big_vision/blob/main/big_vision/trainers/proj/image_text/siglip.py). Bias absorbs the 1:(B-1) base rate; the sphere gives an angular metric and bounded guidance. |
-| Initialization | `t = 10`, `b = -log(B-1)` | Optimal binary-NCE offset for one positive per B-1 negatives. |
+| Critic loss | `balanced_binary_nce` (default): `0.5 * (mean_i softplus(-l_ii) + mean_{i!=j} softplus(l_ij))` | Selected by the project's runs over `binary_nce` and `infonce` (team measurement, not recorded in this repository). Weighs positives and negatives equally, so the critic is not dominated by B-1 easy negatives. |
+| Initialization | `t = 10`; `b = 0` (balanced, InfoNCE) or `-log(B-1)` (`binary_nce`) | Optimal offset for a balanced objective is 0; for binary NCE it is the 1:(B-1) base rate. |
 | Temperature cap | `t = min(exp(log_scale), max_scale)`, `max_scale = 30` | Measured below: a growing `t` made the critic overconfident. CLIP caps its scale for the same reason (at 100). |
 | Weight decay | AdamW, `weight_decay = 0.01` on weight matrices only (`kernel`); none on biases, LayerNorm, positions, `t`, `b`; actor 0 | Train/validation CRL gap below. Unvalidated value; sweep 1e-3 / 1e-2. Decoupled decay acts as lr x wd per step. |
-| Loss reduction | sum pairs per anchor, mean over anchors | SigLIP. The reference CRL+AC averages all B^2 pairs, i.e. B times smaller gradients; reference coefficients are not transferable. |
+| Loss reduction | balanced: means over positives and over negatives; `binary_nce`: sum pairs per anchor, mean over anchors (SigLIP) | Its negative term is 2(B-1) times smaller than in `binary_nce` and its positive term 2 times, which shifts the CRL/reconstruction balance; see below. Reference coefficients are not transferable. |
 | Goals | geometric future (`discount`) for CRL; uniform future in trajectory for the actor | Reference CRL+AC (`value_geom_sample=True`, `actor_geom_sample=False`). |
 | Encoder | token Mixer over `[s, a_1..a_H]`; action tokens -> `Linear(W, Z)` -> parameter-free LayerNorm | Tokens share per-step weights for long chunks. Normalization fixes the latent support (a (Z-2)-sphere of radius sqrt(Z) per token), replacing a KL prior. |
 | Head | `MLP([flatten(z); e_s])`, one hidden layer | Nonlinear but shallow so `z` keeps CRL geometry. Flatten is position-aware for fixed H. |
@@ -23,6 +24,14 @@ selected it; anything else is an unvalidated design choice.
 validation CRL/reconstruction gradient norms on the shared encoder were 1.6-5.2
 at 1k-4k steps, and reconstruction MSE stayed near 0.01 versus 0.82-0.92 with
 shuffled latents. Long-run balance is not yet measured.
+
+With `balanced_binary_nce` (batch 1024, first 600 steps on `cube-single-noisy-v0`,
+one seed) `balance/crl_to_rec_val` was 0.4-0.7, against 0.8-2.7 for
+`binary_nce`; validation AUC at 20-200 steps was the same within 0.02 and
+reconstruction MSE was lower (0.005 vs 0.014). `reconstruction_weight` stays 1
+because the loss comparison that selected the balanced loss used it; if
+`critic/auc_<k>_val` stalls while reconstruction keeps improving, try 0.25,
+which restores the earlier ratio.
 
 `latent_noise = 0.2`: actor latents in the `bc_weight` test below had cycle MSE
 0.04 per dimension, i.e. an off-image error of RMS about 0.2. Larger noise makes
@@ -147,6 +156,30 @@ All default off or to the earlier behaviour; none has a measured benefit yet.
   `exp(beta * A)` imitates data chunks the critic prefers for that goal. The
   `actor` baseline is per sample; `batch` compares samples with different goals
   and so also up-weights easy (near) goals.
+
+## Locomotion configs
+
+`antmaze_*`, `humanoidmaze_*` and `antsoccer_arena_navigate` target the
+navigate datasets, where CRL's Monte Carlo critic has goals on the same
+trajectory and no stitching is required. None of these settings has a CRAFT
+learning result yet.
+
+| Setting | Value | Source / rationale |
+| --- | --- | --- |
+| `discount` | 0.99; 0.995 for `antmaze-giant` and all `humanoidmaze` | OGBench CRL commands (`impls/hyperparameters.sh`). Mean goal offset 100 / 200 steps |
+| `batch_size`, `learning_rate` | 1024, 3e-4 | OGBench CRL defaults |
+| Capacity | goal encoder 512x3, head 512x1, actor 512x3, embedding 256; state encoder 256x2, action encoder 256 | Reference CRL uses 512x3 MLPs and 512-d embeddings; widened from the manipulation configs for 29-69-D states. About 4.4M representation and 0.6M actor parameters |
+| `latent_dim` | 12 (ant, 8-D actions), 24 (humanoid, 21-D actions) | Same rule as manipulation (`Z - 2` free dimensions >= action dim + 1); unvalidated |
+| `bc_weight` | 1; 3 for antsoccer | OGBench CRL `alpha` is 0.1 for ant/humanoid navigate and for `cube-single-noisy` (where CRAFT measured 1), 0.3 for antsoccer: same ratio. Approximate, since OGBench BC is a log-likelihood over actions and CRAFT's is a latent MSE |
+| `execution_length` | 1 | Closed-loop control; the humanoid falls without feedback. The open-loop chunk is an evaluation ablation |
+| `chunk_length` | 5 | Unchanged from manipulation |
+
+If a run fails, read in this order before changing the method:
+`critic/auc_500_val` / `auc_1000_val` (horizon), `balance/crl_to_rec_val`,
+`actor/score_gain_val` and `actor/action_mse_rel_val` (guidance vs BC), then
+evaluation. Sweep, per task and with 3 seeds: `bc_weight` in {0.3, 1, 3},
+`execution_length` in {1, chunk_length}, `reconstruction_weight` in {0.25, 1};
+`discount` 0.995 for large mazes if long-range AUC is near 0.5.
 
 ## Diagnostics to read before conclusions
 

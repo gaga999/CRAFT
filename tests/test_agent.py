@@ -253,7 +253,7 @@ class AgentTests(unittest.TestCase):
         np.testing.assert_allclose(
             rep.score(s, rep.latent(s, a), g), jnp.diag(logits) + 2, atol=1e-5
         )
-        loss = contrastive_loss(rep.logits(phi, psi, pairwise=True))
+        loss = contrastive_loss(rep.logits(phi, psi, pairwise=True), "binary_nce")
         labels = 2 * jnp.eye(4) - 1
         np.testing.assert_allclose(
             loss, -jax.nn.log_sigmoid(labels * logits).sum(-1).mean(), rtol=1e-6
@@ -276,7 +276,9 @@ class AgentTests(unittest.TestCase):
 
         def crl(model):
             phi = model.embed(model.latent(s, a), model.state_features(s))
-            return contrastive_loss(model.logits(phi, model.goal(g), pairwise=True))
+            return contrastive_loss(
+                model.logits(phi, model.goal(g), pairwise=True), "binary_nce"
+            )
 
         def rec(model):
             return reconstruction_mse(model.decode(s, model.latent(s, a)), a)
