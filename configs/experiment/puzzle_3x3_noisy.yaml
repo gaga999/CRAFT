@@ -2,6 +2,7 @@
 seed: 0
 output_dir: runs/puzzle_3x3_noisy
 agent:
+  method: cvae
   chunk_length: 5
   # Representation capacity, per component.
   action_encoder_width: 128
@@ -20,29 +21,29 @@ agent:
   # Critic score: cosine (t * cos + b, t <= max_scale) or dot (phi.psi / sqrt(D) + b).
   similarity: cosine
   max_scale: 30.0
-  # Actor. actor_inputs: subset of [goal_embedding, state_embedding].
-  actor_width: 256
-  actor_depth: 3
-  actor_inputs: []
-  # actor_output: latent (actor -> z -> decoder) | action (actor -> tanh chunk, ablation).
-  actor_output: latent
-  guidance: reencoded
-  bc_weight: 1.0
-  # bc_weighting: none | advantage (exp(beta * A) clipped; baseline actor | batch).
-  bc_weighting: none
-  advantage_beta: 1.0
-  advantage_max_weight: 100.0
-  advantage_baseline: actor
   # contrastive_loss: balanced_binary_nce | binary_nce | infonce.
   contrastive_loss: balanced_binary_nce
   contrastive_symmetric: false
   reconstruction_weight: 1.0
-  latent_noise: 0.2
+  # beta of KL(q(z|s,A) || sg p(z|s,g)), per latent dimension.
+  kl_weight: 0.001
   learning_rate: 0.0003
-  actor_learning_rate: 0.0003
   weight_decay: 0.01
-  actor_weight_decay: 0.0
   max_grad_norm: 10.0
+  # Prior p(z|s,g) (BC) and actor pi(z|s,g) (guided) share this architecture.
+  # policy_inputs: subset of [goal_embedding, state_embedding] (detached).
+  policy_width: 256
+  policy_depth: 3
+  policy_inputs: []
+  policy_weight_decay: 0.0
+  prior_learning_rate: 0.0003
+  actor_learning_rate: 0.0003
+  # actor_init: prior (copy before the first actor update) | random.
+  actor_init: prior
+  # Target KL(pi || prior) per latent dimension; alpha follows by dual descent.
+  target_kl: 0.5
+  initial_alpha: 1.0
+  alpha_learning_rate: 0.0003
 data:
   name: puzzle-3x3-noisy-v0
   directory: data/ogbench
@@ -63,9 +64,12 @@ train:
 evaluation:
   episodes: 10
   execution_length: 2
+  # policy: actor | prior (BC baseline); latent: mean | sample.
+  policy: actor
+  latent: mean
 init:
   checkpoint: null
-  modules: [representation, actor]
+  modules: [representation, prior, actor]
 logging:
   backend: wandb
   project: craft

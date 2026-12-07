@@ -51,7 +51,12 @@ def assert_equivalent_training(test, expected, actual, steps, config, batch):
         np.testing.assert_allclose(got[name], want[name], rtol=1e-4, atol=1e-5)
     gaps = sorted(
         (
-            float(np.max(np.abs(np.asarray(x) - np.asarray(y)), initial=0)),
+            float(
+                np.max(
+                    np.abs(np.asarray(x, np.float64) - np.asarray(y, np.float64)),
+                    initial=0,
+                )
+            ),
             jax.tree_util.keystr(path),
         )
         for (path, x), (_, y) in zip(
@@ -209,7 +214,7 @@ def variant(config, **changes):
 class AgentTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.c = load_config("configs/experiment/smoke.yaml")["agent"]
+        cls.c = load_config("tests/fixtures/craft_smoke.yaml")["agent"]
         cls.initial = seeded_agent(0, 6, 2, cls.c)
         cls.b = seeded_source()[0].sample(4)
 
@@ -535,7 +540,7 @@ class AgentTests(unittest.TestCase):
 class OptionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.c = load_config("configs/experiment/smoke.yaml")["agent"]
+        cls.c = load_config("tests/fixtures/craft_smoke.yaml")["agent"]
         cls.b = seeded_source()[0].sample(4)
 
     def test_component_capacity_is_independent(self):
@@ -623,7 +628,7 @@ class ActorOutputTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.c = load_config("configs/experiment/smoke.yaml")["agent"]
+        cls.c = load_config("tests/fixtures/craft_smoke.yaml")["agent"]
         cls.agents = {m: variant(cls.c, actor_output=m) for m in ("latent", "action")}
         source = seeded_source()[0]
         cls.b = source.sample(4)
@@ -834,7 +839,7 @@ class ContrastiveLossTests(unittest.TestCase):
             contrastive_loss(logits, "unknown")
 
     def test_bias_init_and_agent_updates_across_losses(self):
-        cfg = load_config("configs/experiment/smoke.yaml")["agent"]
+        cfg = load_config("tests/fixtures/craft_smoke.yaml")["agent"]
         batch = seeded_source()[0].sample(4)
         expected_bias = {
             "binary_nce": -np.log(255.0),
@@ -842,7 +847,9 @@ class ContrastiveLossTests(unittest.TestCase):
             "infonce": 0.0,
         }
         for kind, target_bias in expected_bias.items():
-            agent = variant(cfg, contrastive_loss=kind, contrastive_symmetric=(kind == "infonce"))
+            agent = variant(
+                cfg, contrastive_loss=kind, contrastive_symmetric=(kind == "infonce")
+            )
             np.testing.assert_allclose(
                 float(agent.representation.bias[...]), target_bias, atol=1e-6
             )
@@ -853,7 +860,7 @@ class ContrastiveLossTests(unittest.TestCase):
             self.assertEqual(set(val_metrics), VALIDATION_METRICS)
 
     def test_contrastive_config_validation_and_upgrade(self):
-        full_cfg = load_config("configs/experiment/smoke.yaml")
+        full_cfg = load_config("tests/fixtures/craft_smoke.yaml")
         with self.assertRaises(ValueError):
             validate_agent({**full_cfg["agent"], "contrastive_loss": "softmax"})
         with self.assertRaises(ValueError):
@@ -867,4 +874,3 @@ class ContrastiveLossTests(unittest.TestCase):
         self.assertEqual(upgraded["agent"]["contrastive_loss"], "binary_nce")
         self.assertIs(upgraded["agent"]["contrastive_symmetric"], False)
         validate_agent(upgraded["agent"])
-

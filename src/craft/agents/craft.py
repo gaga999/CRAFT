@@ -27,6 +27,7 @@ import jax.numpy as jnp
 import optax
 from flax import nnx
 
+from craft.agents.common import FiniteUpdates, all_finite, optimizer
 from craft.losses.actor import actor_loss, advantage_weights
 from craft.losses.contrastive import contrastive_loss, pairwise_auc
 from craft.losses.reconstruction import reconstruction_mse
@@ -40,32 +41,9 @@ from craft.policies.chunk import act, executed_chunk, generate
 STAGES = ("representation", "actor", "joint")
 
 
-def all_finite(tree):
-    return jnp.all(jnp.stack([jnp.all(jnp.isfinite(x)) for x in jax.tree.leaves(tree)]))
+class CRAFTAgent(FiniteUpdates, nnx.Module):
+    STAGES = STAGES
 
-
-def kernel_mask(params):
-    """Decay weight matrices only: not biases, norms, positions, scale or bias."""
-
-    def is_kernel(path, _):
-        names = [k.key for k in path if isinstance(k, jax.tree_util.DictKey)]
-        return bool(names) and names[-1] == "kernel"
-
-    return jax.tree_util.tree_map_with_path(is_kernel, params)
-
-
-def optimizer(module, learning_rate, weight_decay, max_grad_norm):
-    return nnx.Optimizer(
-        module,
-        optax.chain(
-            optax.clip_by_global_norm(max_grad_norm),
-            optax.adamw(learning_rate, weight_decay=weight_decay, mask=kernel_mask),
-        ),
-        wrt=nnx.Param,
-    )
-
-
-class CRAFTAgent(nnx.Module):
     def __init__(self, observation_dim, action_dim, config, *, rngs, batch_size):
         self.representation = Representation(
             observation_dim, action_dim, config, rngs=rngs, batch_size=batch_size
@@ -238,38 +216,19 @@ class CRAFTAgent(nnx.Module):
         self.step[...] += 1
         return metrics, finite
 
-    def update(self, batch, *, stage="joint"):
-        """One update; state is committed only when every value is finite."""
-        if stage not in STAGES:
-            raise ValueError(f"Unknown stage: {stage}")
-        graphdef, state = nnx.split(self)
-        state, metrics = _step(graphdef, state, batch, stage)
-        if bool(metrics["numerics/finite"]):
-            nnx.update(self, state)
-        return metrics
-
-    def update_chunk(self, batches, *, stage="joint"):
-        """`update` over batches stacked on a leading axis, in one dispatch.
-
-        Returns last-step metrics; a nonfinite step rejects the whole chunk.
-        """
-        if stage not in STAGES:
-            raise ValueError(f"Unknown stage: {stage}")
-        graphdef, state = nnx.split(self)
-        state, metrics = _scan(graphdef, state, batches, stage)
-        if bool(metrics["numerics/finite"]):
-            nnx.update(self, state)
-        return metrics
-
     # Inference and diagnostics ---------------------------------------------
 
-    def policy(self):
+    def policy(self, source="actor", latent="mean"):
         """Snapshot of current weights as `(observations, goals, key) -> chunk`.
 
         One `jax.jit` over explicit state avoids per-call NNX graph traversal
         during rollouts. The policy is deterministic; `key` is accepted for
         the evaluator interface. Create a new policy after further updates.
+        `source`/`latent` exist for the evaluator interface; CRAFT has only a
+        deterministic actor.
         """
+        if (source, latent) != ("actor", "mean"):
+            raise ValueError("CRAFT evaluates only its deterministic actor")
         rep_graph, rep_state = nnx.split(self.representation)
         actor_graph, actor_state = nnx.split(self.actor)
 
@@ -414,27 +373,6 @@ class CRAFTAgent(nnx.Module):
             )
             metrics[f"critic/auc_{offset}"] = pairwise_auc(horizon_logits)
         return {f"{k}_val": v for k, v in metrics.items()}
-
-
-@partial(jax.jit, static_argnames=("graphdef", "stage"))
-def _step(graphdef, state, batch, stage):
-    agent = nnx.merge(graphdef, state)
-    metrics, finite = agent.train_step(batch, stage)
-    return nnx.state(agent), {**metrics, "numerics/finite": finite}
-
-
-@partial(jax.jit, static_argnames=("graphdef", "stage"))
-def _scan(graphdef, state, batches, stage):
-    # No per-step select: a nonfinite step rejects the whole chunk on the host,
-    # so later steps of a rejected chunk never reach committed state.
-    def body(state, batch):
-        agent = nnx.merge(graphdef, state)
-        metrics, finite = agent.train_step(batch, stage)
-        return nnx.state(agent), (metrics, finite)
-
-    state, (metrics, finite) = jax.lax.scan(body, state, batches)
-    last = jax.tree.map(lambda x: x[-1], metrics)
-    return state, {**last, "numerics/finite": jnp.all(finite)}
 
 
 @partial(jax.jit, static_argnames=("rep_graph", "actor_graph", "inputs"))

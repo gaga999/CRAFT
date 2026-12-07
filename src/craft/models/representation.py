@@ -158,12 +158,13 @@ class Representation(nnx.Module):
 ACTOR_INPUTS = ("goal_embedding", "state_embedding")
 
 
-def actor_condition_dim(config):
+def condition_dim(config, inputs):
+    """Width of the detached representation features named by `inputs`."""
     sizes = {
         "goal_embedding": config["embedding_dim"],
         "state_embedding": config["state_encoder_width"],
     }
-    return sum(sizes[name] for name in config["actor_inputs"])
+    return sum(sizes[name] for name in inputs)
 
 
 class ChunkActor(nnx.Module):
@@ -182,7 +183,7 @@ class ChunkActor(nnx.Module):
         width = config["latent_dim"] if self.output_space == "latent" else action_dim
         self.shape = (config["chunk_length"], width)
         self.network = MLP(
-            2 * observation_dim + actor_condition_dim(config),
+            2 * observation_dim + condition_dim(config, config["actor_inputs"]),
             (config["actor_width"],) * config["actor_depth"],
             self.shape[0] * self.shape[1],
             layer_norm=True,

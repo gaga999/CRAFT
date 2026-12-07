@@ -38,6 +38,8 @@ def snapshot(path):
 
 class ConfigTests(unittest.TestCase):
     def test_all_shipped_configs_load_with_defaults_where_unset(self):
+        # Shipped configs on this branch are the CVAE baseline; CRAFT tests use
+        # tests/fixtures/craft_smoke.yaml.
         paths = sorted(Path("configs/experiment").glob("*.yaml"))
         self.assertEqual(
             [p.stem for p in paths],
@@ -66,35 +68,44 @@ class ConfigTests(unittest.TestCase):
             )
             self.assertEqual(stages, expected)
             self.assertIsNone(config["init"]["checkpoint"])
+            self.assertEqual(
+                config["init"]["modules"], ["representation", "prior", "actor"]
+            )
             agent = config["agent"]
             self.assertEqual(
                 (
-                    agent["bc_weight"],
-                    agent["latent_noise"],
-                    agent["guidance"],
+                    agent["method"],
+                    agent["kl_weight"],
+                    agent["actor_init"],
+                    agent["target_kl"],
+                    agent["initial_alpha"],
                     agent["max_scale"],
                     agent["weight_decay"],
-                    agent["actor_weight_decay"],
-                    agent["actor_output"],
+                    agent["policy_weight_decay"],
                     agent["contrastive_loss"],
                     agent["contrastive_symmetric"],
+                    config["evaluation"]["policy"],
+                    config["evaluation"]["latent"],
                 ),
                 (
-                    3.0 if path.stem == "antsoccer_arena_navigate" else 1.0,
-                    0.2,
-                    "reencoded",
+                    "cvae",
+                    0.001,
+                    "prior",
+                    0.5,
+                    1.0,
                     30.0,
                     0.01,
                     0.0,
-                    "latent",
                     "balanced_binary_nce",
                     False,
+                    "actor",
+                    "mean",
                 ),
             )
 
     def test_actor_output_validation_and_legacy_default(self):
         config = load_config(
-            "configs/experiment/smoke.yaml", ["agent.actor_output=action"]
+            "tests/fixtures/craft_smoke.yaml", ["agent.actor_output=action"]
         )
         self.assertEqual(config["agent"]["actor_output"], "action")
         for overrides in (
@@ -102,11 +113,11 @@ class ConfigTests(unittest.TestCase):
             ["agent.actor_output=action", "agent.guidance=latent"],
         ):
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):
-                load_config("configs/experiment/smoke.yaml", overrides)
+                load_config("tests/fixtures/craft_smoke.yaml", overrides)
         # Configs written before the option existed load as the latent actor.
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "old.yaml"
-            text = Path("configs/experiment/smoke.yaml").read_text()
+            text = Path("tests/fixtures/craft_smoke.yaml").read_text()
             path.write_text(text.replace("  actor_output: latent\n", ""))
             self.assertNotIn("actor_output", OmegaConf.load(path)["agent"])
             self.assertEqual(load_config(path)["agent"]["actor_output"], "latent")
@@ -150,12 +161,12 @@ class ConfigTests(unittest.TestCase):
                 self.subTest(override=override),
                 self.assertRaises((ValueError, OmegaConfBaseException)),
             ):
-                load_config("configs/experiment/smoke.yaml", [override])
+                load_config("tests/fixtures/craft_smoke.yaml", [override])
 
 
 class RuntimeTests(unittest.TestCase):
     def config(self, directory):
-        config = load_config("configs/experiment/smoke.yaml")
+        config = load_config("tests/fixtures/craft_smoke.yaml")
         config["output_dir"] = str(Path(directory) / "run")
         return config
 
@@ -386,7 +397,7 @@ class RuntimeTests(unittest.TestCase):
     def test_chunked_training_matches_single_steps(self):
         from craft.trainers.offline import train_offline
 
-        config = load_config("configs/experiment/smoke.yaml")["agent"]
+        config = load_config("tests/fixtures/craft_smoke.yaml")["agent"]
         stages = [
             {"name": "representation", "steps": 3},
             {"name": "actor", "steps": 2},
@@ -438,7 +449,7 @@ class RuntimeTests(unittest.TestCase):
 
         ds, _ = seeded_source()
         agent = seeded_agent(
-            0, 6, 2, load_config("configs/experiment/smoke.yaml")["agent"]
+            0, 6, 2, load_config("tests/fixtures/craft_smoke.yaml")["agent"]
         )
         previous = deepcopy(ds.rng.bit_generator.state)
         bad = {**ds.data, "actions": np.full_like(ds.data["actions"], np.nan)}
@@ -482,7 +493,7 @@ class RuntimeTests(unittest.TestCase):
                 or types.SimpleNamespace(log=lambda *a, **k: None, finish=lambda: None)
             )
         )
-        c = load_config("configs/experiment/smoke.yaml", ["logging.backend=wandb"])
+        c = load_config("tests/fixtures/craft_smoke.yaml", ["logging.backend=wandb"])
         self.assertIsNone(c["logging"]["name"])
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -495,14 +506,14 @@ class RuntimeTests(unittest.TestCase):
                 Logger(session, c).close()
                 self.assertEqual(calls[-1]["name"], expected)
         with self.assertRaises(ValueError):
-            load_config("configs/experiment/smoke.yaml", ["logging.name=''"])
+            load_config("tests/fixtures/craft_smoke.yaml", ["logging.name=''"])
         with (
             patch(
                 "sys.argv",
                 [
                     "craft",
                     "--config",
-                    "configs/experiment/smoke.yaml",
+                    "tests/fixtures/craft_smoke.yaml",
                     "--dry-run",
                     "--name",
                     "0.1",
@@ -518,7 +529,7 @@ class RuntimeTests(unittest.TestCase):
     def test_logger_rejects_duplicate_steps_and_append(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            c = load_config("configs/experiment/smoke.yaml")
+            c = load_config("tests/fixtures/craft_smoke.yaml")
             logger = Logger(root, c)
             try:
                 logger.log({"metric": 1.0}, step=1)

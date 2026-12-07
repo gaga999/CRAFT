@@ -4,7 +4,7 @@ import json
 from math import gcd
 from pathlib import Path
 
-from craft.agents.craft import CRAFTAgent
+from craft.agents import create_agent
 from craft.config import upgrade_saved_config, validate_config
 from craft.data.offline import OfflineDataset, synthetic_dataset
 from craft.envs.factory import make_env, make_env_and_datasets
@@ -157,7 +157,7 @@ def run_experiment(
             available = len(env.unwrapped.task_infos)
             if any(task > available for task in config["evaluation"]["task_ids"]):
                 raise ValueError("evaluation.task_ids exceeds environment task count")
-        agent = CRAFTAgent.create(
+        agent = create_agent(
             observation_dim,
             action_dim,
             config["agent"],
@@ -172,17 +172,26 @@ def run_experiment(
                 raise ValueError(
                     "init.checkpoint was trained on a different dataset or dimensions"
                 )
-            source_output = upgrade_saved_config(source["config"])["agent"][
-                "actor_output"
-            ]
+            source_agent = upgrade_saved_config(source["config"])["agent"]
+            if source_agent["method"] != config["agent"]["method"]:
+                raise ValueError(
+                    f"init.checkpoint is a {source_agent['method']!r} run but agent.method is {config['agent']['method']!r}; their modules differ"
+                )
             if (
-                "actor" in config["init"]["modules"]
-                and source_output != config["agent"]["actor_output"]
+                config["agent"]["method"] == "craft"
+                and "actor" in config["init"]["modules"]
+                and source_agent["actor_output"] != config["agent"]["actor_output"]
             ):
                 raise ValueError(
-                    f"init.checkpoint has a {source_output!r}-output actor but agent.actor_output is {config['agent']['actor_output']!r}; use init.modules=[representation]"
+                    f"init.checkpoint has a {source_agent['actor_output']!r}-output actor but agent.actor_output is {config['agent']['actor_output']!r}; use init.modules=[representation]"
                 )
             load_modules(initial, agent=agent, modules=config["init"]["modules"])
+            if (
+                config["agent"]["method"] == "cvae"
+                and "actor" in config["init"]["modules"]
+            ):
+                # A copied actor must not be overwritten by the prior copy.
+                agent.actor_initialized[...] = True
         if saved is None:
             # Fresh sessions are allocated only after data, model and
             # initialization checks pass, so failed setup writes nothing.
@@ -221,12 +230,9 @@ def run_experiment(
         logger = Logger(session, config)
 
         def evaluation_metrics():
-            return evaluate_rollouts(
-                agent.policy(),
-                env,
-                engine=evaluation_engine,
-                **config["evaluation"],
-            )
+            options = dict(config["evaluation"])
+            policy = agent.policy(options.pop("policy"), options.pop("latent"))
+            return evaluate_rollouts(policy, env, engine=evaluation_engine, **options)
 
         if evaluate:
             logger.log(evaluation_metrics(), step=saved["step"])

@@ -1,0 +1,411 @@
+"""CVAE baseline on the CRL latent: BC prior plus a KL-constrained guided actor.
+
+Model (all latents [B,H,Z], one Gaussian per action token):
+  posterior q(z | s, A)  shared CRL backbone; the critic head reads mu_q, so
+                         phi depends on (s, A) only, never on a goal
+  prior     p(z | s, g)  BC policy in latent space (goal-conditioned CVAE prior)
+  actor     pi(z | s, g) guided policy, regularized toward the prior
+  decoder   D(s, z)
+
+Gradient ownership (all gradients of one step use pre-update parameters):
+- representation (AdamW, kernels decayed): CRL on phi(mu_q) +
+  reconstruction_weight * MSE(D(s, z ~ q), A) + kl_weight * KL(q || sg p).
+- prior: KL(sg q || p). No critic signal ever reaches the prior.
+- actor: -score(s, mu_q(s, D(s, z ~ pi)), g) / sg(mean|score|)
+  + sg(alpha) * KL(pi || sg p).
+- alpha (log-parameterized): alpha * sg(target_kl - KL(pi || p)), SPiRL's
+  dual update toward a target divergence.
+KLs are analytic, averaged over the H*Z latent dimensions and the batch, so
+`kl_weight` and `target_kl` are per dimension. The posterior and the actor
+draw their reparameterization noise from the checkpointed `updates` stream.
+Goals: value (geometric) goals for CRL; actor (uniform) goals for the prior,
+the posterior's KL target and the actor. Stages: representation (with the
+prior) | actor | joint. With `actor_init: prior` the actor copies the prior's
+weights once, before its first update.
+"""
+
+from functools import partial
+
+import jax
+import jax.numpy as jnp
+import optax
+from flax import nnx
+
+from craft.agents.common import FiniteUpdates, all_finite, optimizer
+from craft.losses.contrastive import contrastive_loss, pairwise_auc
+from craft.losses.kl import gaussian_kl
+from craft.losses.reconstruction import reconstruction_mse
+from craft.models.cvae import GaussianPolicy, GaussianRepresentation, sample
+from craft.models.representation import condition_dim
+from craft.policies.chunk import actor_condition
+
+STAGES = ("representation", "actor", "joint")
+sg = jax.lax.stop_gradient
+
+
+class LogAlpha(nnx.Module):
+    """The KL multiplier, optimized in log space so it stays positive."""
+
+    def __init__(self, initial):
+        self.value = nnx.Param(jnp.log(jnp.array(initial, jnp.float32)))
+
+    def __call__(self):
+        return jnp.exp(self.value[...])
+
+
+def mean_kl(q, p):
+    """Per-sample KL averaged over the H*Z latent dimensions -> [B]."""
+    return gaussian_kl(q, p).mean((1, 2))
+
+
+class CVAEAgent(FiniteUpdates, nnx.Module):
+    STAGES = STAGES
+
+    def __init__(self, observation_dim, action_dim, config, *, rngs, batch_size):
+        self.representation = GaussianRepresentation(
+            observation_dim, action_dim, config, rngs=rngs, batch_size=batch_size
+        )
+        self.policy_inputs = tuple(config["policy_inputs"])
+        width = condition_dim(config, self.policy_inputs)
+        self.prior = GaussianPolicy(observation_dim, width, config, rngs=rngs)
+        self.actor = GaussianPolicy(observation_dim, width, config, rngs=rngs)
+        self.alpha = LogAlpha(config["initial_alpha"])
+        clip = config["max_grad_norm"]
+        self.representation_optimizer = optimizer(
+            self.representation, config["learning_rate"], config["weight_decay"], clip
+        )
+        self.prior_optimizer = optimizer(
+            self.prior,
+            config["prior_learning_rate"],
+            config["policy_weight_decay"],
+            clip,
+        )
+        self.actor_optimizer = optimizer(
+            self.actor,
+            config["actor_learning_rate"],
+            config["policy_weight_decay"],
+            clip,
+        )
+        self.alpha_optimizer = optimizer(
+            self.alpha, config["alpha_learning_rate"], 0.0, clip
+        )
+        # False until the actor has copied the prior (actor_init: prior).
+        self.actor_initialized = nnx.Variable(
+            jnp.array(config["actor_init"] == "random")
+        )
+        self.observation_dim, self.action_dim = observation_dim, action_dim
+        self.contrastive_loss = config["contrastive_loss"]
+        self.contrastive_symmetric = config["contrastive_symmetric"]
+        self.reconstruction_weight = config["reconstruction_weight"]
+        self.kl_weight = config["kl_weight"]
+        self.target_kl = config["target_kl"]
+        self.rngs = rngs
+        self.step = nnx.Variable(jnp.array(0, jnp.int32))
+
+    @classmethod
+    def create(cls, observation_dim, action_dim, config, *, rngs, batch_size=256):
+        from craft.config import validate_agent
+
+        validate_agent(config)
+        if min(observation_dim, action_dim) > 0 and batch_size >= 2:
+            return cls(
+                observation_dim, action_dim, config, rngs=rngs, batch_size=batch_size
+            )
+        raise ValueError("Positive dimensions and batch_size >= 2 required")
+
+    # Objectives -----------------------------------------------------------
+
+    def condition(self, states, goals):
+        return actor_condition(self.representation, states, goals, self.policy_inputs)
+
+    def representation_terms(self, rep, batch, key, prior):
+        """Unweighted CRL, reconstruction and posterior KL; `prior` is detached."""
+        s, a = batch["observations"], batch["action_chunks"]
+        q = rep.posterior(s, a)
+        phi = rep.embed(q[0], rep.state_features(s))
+        crl = contrastive_loss(
+            rep.logits(phi, rep.goal(batch["value_goals"]), pairwise=True),
+            self.contrastive_loss,
+            symmetric=self.contrastive_symmetric,
+        )
+        rec = reconstruction_mse(rep.decode(s, sample(q, key)), a)
+        kl = mean_kl(q, prior).mean()
+        return {"crl": crl, "rec": rec, "kl": kl}, q
+
+    def representation_objective(self, rep, batch, key, prior):
+        terms, q = self.representation_terms(rep, batch, key, prior)
+        loss = (
+            terms["crl"]
+            + self.reconstruction_weight * terms["rec"]
+            + self.kl_weight * terms["kl"]
+        )
+        return loss, (terms, q)
+
+    def guided_score(self, states, z, goals):
+        """Critic score of the chunk z executes, re-encoded under the true state."""
+        rep = self.representation
+        return rep.score(states, rep.latent(states, rep.decode(states, z)), goals)
+
+    def actor_terms(self, actor, states, goals, condition, prior, key):
+        """Normalized guidance loss and per-sample KL(pi || prior) [B]."""
+        pi = actor(states, goals, condition)
+        score = self.guided_score(states, sample(pi, key), goals)
+        q_loss = -score.mean() / sg(jnp.abs(score).mean() + 1e-6)
+        return q_loss, mean_kl(pi, prior), score
+
+    # Updates ----------------------------------------------------------------
+
+    def train_step(self, batch, stage):
+        """Trace-time update that mutates this (merged) agent; caller commits."""
+        self._check_stage(stage)
+        rep = self.representation
+        s, a, goals = (
+            batch["observations"],
+            batch["action_chunks"],
+            batch["actor_goals"],
+        )
+        condition = self.condition(s, goals)
+        prior = sg(self.prior(s, goals, condition))
+        metrics, grads = {}, {}
+        if stage != "actor":
+            key = self.rngs.updates()
+            (_, (terms, q)), grads["representation"] = nnx.value_and_grad(
+                lambda m: self.representation_objective(m, batch, key, prior),
+                has_aux=True,
+            )(rep)
+            q = sg(q)
+            grads["prior"] = nnx.grad(
+                lambda m: mean_kl(q, m(s, goals, condition)).mean()
+            )(self.prior)
+            metrics.update(
+                {
+                    "critic/loss_train": terms["crl"],
+                    "decoder/rec_train": terms["rec"],
+                    "latent/kl_train": terms["kl"],
+                    "balance/grad_norm_representation_train": optax.tree.norm(
+                        grads["representation"]
+                    ),
+                    "balance/grad_norm_prior_train": optax.tree.norm(grads["prior"]),
+                }
+            )
+            if rep.similarity == "cosine":
+                metrics["critic/scale_train"] = rep.temperature()
+        if stage != "representation":
+            key = self.rngs.updates()
+            alpha = self.alpha()
+
+            def actor_objective(actor):
+                q_loss, kl, score = self.actor_terms(
+                    actor, s, goals, condition, prior, key
+                )
+                return q_loss + sg(alpha) * kl.mean(), (q_loss, kl.mean(), score)
+
+            (_, (q_loss, kl, score)), grads["actor"] = nnx.value_and_grad(
+                actor_objective, has_aux=True
+            )(self.actor)
+            grads["alpha"] = nnx.grad(lambda m: m() * sg(self.target_kl - kl))(
+                self.alpha
+            )
+            data_score = rep.score(s, rep.latent(s, a), goals)
+            metrics.update(
+                {
+                    "actor/q_loss_train": q_loss,
+                    "actor/kl_train": kl,
+                    "actor/alpha_train": alpha,
+                    "actor/score_gain_train": (score - data_score).mean(),
+                    "balance/grad_norm_actor_train": optax.tree.norm(grads["actor"]),
+                }
+            )
+        finite = all_finite((grads, metrics, batch))
+        for name, grad in grads.items():
+            getattr(self, f"{name}_optimizer").update(getattr(self, name), grad)
+        self.step[...] += 1
+        return metrics, finite
+
+    def _initialize_actor(self, stage):
+        """Copy the prior into the actor once, before the actor's first update."""
+        if stage != "representation" and not bool(self.actor_initialized[...]):
+            nnx.update(self.actor, nnx.clone(nnx.state(self.prior, nnx.Param)))
+            self.actor_initialized[...] = jnp.array(True)
+
+    def update(self, batch, *, stage="joint"):
+        self._check_stage(stage)
+        self._initialize_actor(stage)
+        return super().update(batch, stage=stage)
+
+    def update_chunk(self, batches, *, stage="joint"):
+        self._check_stage(stage)
+        self._initialize_actor(stage)
+        return super().update_chunk(batches, stage=stage)
+
+    # Inference and diagnostics ---------------------------------------------
+
+    def policy(self, source="actor", latent="mean"):
+        """Snapshot of current weights as `(observations, goals, key) -> chunk`.
+
+        `source`: the guided actor or the BC prior. `latent`: the Gaussian
+        mean (deterministic; `key` unused) or a sample drawn with `key`.
+        Create a new policy after further updates.
+        """
+        if source not in ("actor", "prior") or latent not in ("mean", "sample"):
+            raise ValueError("policy source must be actor|prior, latent mean|sample")
+        rep_graph, rep_state = nnx.split(self.representation)
+        policy_graph, policy_state = nnx.split(getattr(self, source))
+        inputs = self.policy_inputs
+
+        def policy(observations, goals, key=None):
+            if latent == "sample" and key is None:
+                raise ValueError("Sampled latents need a key")
+            return _act(
+                rep_graph,
+                policy_graph,
+                inputs,
+                latent,
+                rep_state,
+                policy_state,
+                observations,
+                goals,
+                key,
+            )
+
+        return policy
+
+    @nnx.jit
+    def validation_metrics(self, batch, key, horizon_batches):
+        """Validation-split diagnostics; each metric targets one failure mode.
+
+        critic: generalization, horizon (auc_<k>), action use.
+        decoder/latent: reconstruction, latent use, posterior collapse,
+          latent scale drift, posterior noise.
+        prior / actor: real gain over data under the critic, distance from
+          data actions, goal use; actor also: off the encoder's image,
+          sampled-vs-mean execution, spread relative to the prior.
+        balance: gradient ratios of the representation's and actor's terms.
+        """
+        rep = self.representation
+        s, a = batch["observations"], batch["action_chunks"]
+        goals = batch["actor_goals"]
+        roll = partial(jnp.roll, shift=1, axis=0)
+        rec_key, actor_key, sample_key = jax.random.split(key, 3)
+        condition = self.condition(s, goals)
+        prior = self.prior(s, goals, condition)
+        pi = self.actor(s, goals, condition)
+        q = rep.posterior(s, a)
+        mu, es = q[0], rep.state_features(s)
+        phi = rep.embed(mu, es)
+        logits = rep.logits(phi, rep.goal(batch["value_goals"]), pairwise=True)
+        action_effect = jnp.linalg.norm(
+            phi - rep.embed(rep.latent(s, roll(a)), es), axis=-1
+        ).mean()
+        state_effect = jnp.linalg.norm(
+            phi - rep.embed(rep.latent(roll(s), a), rep.state_features(roll(s))),
+            axis=-1,
+        ).mean()
+        action_variance = a.reshape(-1, a.shape[-1]).var(0).mean() + 1e-8
+        latent_variance = mu.var(0)  # [H, Z] spread of mu_q across samples
+        rec = reconstruction_mse(rep.decode(s, mu), a)
+        data_score = rep.score(s, mu, goals)
+
+        def policy_metrics(module, distribution):
+            mean = distribution[0]
+            actions = rep.decode(s, mean)
+            swapped_goals = roll(goals)
+            swapped = rep.decode(
+                s, module(s, swapped_goals, self.condition(s, swapped_goals))[0]
+            )
+            return actions, {
+                "score_gain": (self.guided_score(s, mean, goals) - data_score).mean(),
+                "action_mse_rel": reconstruction_mse(actions, a) / action_variance,
+                "goal_sensitivity": reconstruction_mse(actions, swapped)
+                / action_variance,
+            }
+
+        _, prior_info = policy_metrics(self.prior, prior)
+        actor_actions, actor_info = policy_metrics(self.actor, pi)
+        cycle = rep.latent(s, actor_actions)
+        sampled_score = self.guided_score(s, sample(pi, sample_key), goals)
+
+        # Gradient balance of the training terms (pre-clip, as weighted).
+        def rep_grad(term, weight):
+            def f(model):
+                terms, _ = self.representation_terms(model, batch, rec_key, sg(prior))
+                return weight * terms[term]
+
+            grad = nnx.grad(f)(rep)
+            return optax.tree.norm((grad["backbone"], grad["latent_projection"]))
+
+        crl_grad = rep_grad("crl", 1.0)
+        rec_grad = rep_grad("rec", self.reconstruction_weight)
+        kl_grad = rep_grad("kl", self.kl_weight)
+        alpha = self.alpha()
+
+        def actor_grad(term):
+            def f(actor):
+                q_loss, kl, _ = self.actor_terms(
+                    actor, s, goals, condition, sg(prior), actor_key
+                )
+                return q_loss if term == "q" else alpha * kl.mean()
+
+            return optax.tree.norm(nnx.grad(f)(self.actor))
+
+        metrics = {
+            "critic/loss": contrastive_loss(
+                logits, self.contrastive_loss, symmetric=self.contrastive_symmetric
+            ),
+            "critic/action_to_state_effect": action_effect / (state_effect + 1e-8),
+            "decoder/rec": rec,
+            "decoder/rec_to_shuffled": rec
+            / (reconstruction_mse(rep.decode(s, roll(mu)), a) + 1e-8),
+            "latent/kl": mean_kl(q, prior).mean(),
+            # Dimensions whose spread across samples exceeds the posterior
+            # noise: they carry information about (s, A). Scale-free.
+            "latent/active_fraction": (
+                latent_variance > jnp.exp(2 * q[1]).mean(0)
+            ).mean(),
+            "latent/mu_rms": jnp.sqrt(jnp.square(mu).mean()),
+            "latent/posterior_std": jnp.exp(q[1]).mean(),
+            "actor/cycle_mse_rel": reconstruction_mse(cycle, pi[0])
+            / (latent_variance.mean() + 1e-8),
+            "actor/sample_score_drop": (
+                self.guided_score(s, pi[0], goals) - sampled_score
+            ).mean(),
+            "actor/std_ratio": (jnp.exp(pi[1]) / jnp.exp(prior[1])).mean(),
+            "balance/crl_to_rec": crl_grad / (rec_grad + 1e-8),
+            "balance/crl_to_kl": crl_grad / (kl_grad + 1e-8),
+            "balance/q_to_kl": actor_grad("q") / (actor_grad("kl") + 1e-8),
+        }
+        metrics.update({f"prior/{k}": v for k, v in prior_info.items()})
+        metrics.update({f"actor/{k}": v for k, v in actor_info.items()})
+        for offset, horizon in horizon_batches.items():
+            horizon_logits = rep.logits(
+                rep.phi(horizon["observations"], horizon["action_chunks"]),
+                rep.goal(horizon["value_goals"]),
+                pairwise=True,
+            )
+            metrics[f"critic/auc_{offset}"] = pairwise_auc(horizon_logits)
+        return {f"{k}_val": v for k, v in metrics.items()}
+
+
+@partial(jax.jit, static_argnames=("rep_graph", "policy_graph", "inputs", "latent"))
+def _act(
+    rep_graph,
+    policy_graph,
+    inputs,
+    latent,
+    rep_state,
+    policy_state,
+    observations,
+    goals,
+    key,
+):
+    rep = nnx.merge(rep_graph, rep_state)
+    module = nnx.merge(policy_graph, policy_state)
+    single = observations.ndim == 1
+    if single:
+        observations, goals = observations[None], goals[None]
+    distribution = module(
+        observations, goals, actor_condition(rep, observations, goals, inputs)
+    )
+    z = distribution[0] if latent == "mean" else sample(distribution, key)
+    actions = rep.decode(observations, z)
+    return actions[0] if single else actions

@@ -97,7 +97,7 @@ class EngineTests(unittest.TestCase):
 
     def test_factory_uses_live_engine_and_distinct_initializations(self):
         train, _ = make_random_engines(8)
-        config = load_config("configs/experiment/smoke.yaml")["agent"]
+        config = load_config("tests/fixtures/craft_smoke.yaml")["agent"]
         agent = CRAFTAgent.create(6, 2, config, rngs=train.jax)
         self.assertIs(agent.rngs, train.jax)
         self.assertGreater(int(train.jax.params.count[...]), 0)
@@ -161,7 +161,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(before, train.numpy_state())
         self.assertEqual(count, int(train.jax.updates.count[...]))
         # Extra validation/evaluation also leave the next actual parameter update identical.
-        config = load_config("configs/experiment/smoke.yaml")["agent"]
+        config = load_config("tests/fixtures/craft_smoke.yaml")["agent"]
         agent = CRAFTAgent.create(6, 2, config, rngs=train.jax)
         other = nnx.clone(agent)
         source, _ = seeded_source(9)

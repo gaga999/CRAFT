@@ -11,6 +11,12 @@ validated learning result.
 
 ## Run
 
+> **`cvae` branch:** every shipped config runs the [CVAE baseline](#cvae-baseline)
+> (`agent.method: cvae`) with its task's CRAFT representation, data and
+> schedule settings. CRAFT-only overrides below (`agent.actor_output`,
+> `agent.bc_weighting`, ...) need a CRAFT config, e.g.
+> `tests/fixtures/craft_smoke.yaml` or the configs on `main`.
+
 ```bash
 uv sync --locked
 # Each invocation appends a UTC timestamp and UUID to output_dir automatically.
@@ -160,6 +166,40 @@ Compare `evaluation/overall_success`, `actor/score_gain_val`,
 `balance/q_to_bc_val`; `actor/bc_train` is in latent units for one mode and
 action units for the other.
 
+## CVAE baseline
+
+`agent.method: cvae` ([agents/cvae.py](src/craft/agents/cvae.py)) is a
+goal-conditioned CVAE on the same CRL representation, with a BC prior and a
+separately guided actor (SPiRL-style). On this branch every shipped config
+uses it; representation, data and schedule settings equal the task's CRAFT
+config, and the CVAE keys (`kl_weight`, `target_kl`, ...) are the same for all
+tasks.
+
+```text
+posterior q(z|s,A): CRL backbone -> (mu_q, log std_q) per token   (never sees g)
+critic:   phi = head([mu_q; e_s]),  psi = goal_encoder(g)
+decoder:  D(s, z),  z ~ q
+prior p(z|s,g):  BC policy, trained only by KL(sg q || p)
+actor pi(z|s,g): -score(s, mu_q(s, D(s, z~pi)), g) / sg(mean|score|) + sg(alpha) KL(pi || sg p)
+alpha:           dual update toward target_kl;   inference: D(s, mean of pi)
+representation:  CRL + reconstruction_weight * rec + kl_weight * KL(q || sg p)
+```
+
+```bash
+CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda uv run --extra cuda craft \
+  --config configs/experiment/cube_single_noisy.yaml
+# The BC prior is a baseline in itself; sampled latents test execution noise.
+uv run python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
+  --restore "$RUN_DIR/checkpoint.msgpack" evaluation.policy=prior
+uv run python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
+  --restore "$RUN_DIR/checkpoint.msgpack" evaluation.latent=sample
+```
+
+Stages: `representation` (with the prior), `actor`, `joint`. With
+`actor_init: prior` the actor copies the prior before its first update.
+`init.modules` may also list `prior`; modules never transfer between methods.
+Decisions and sources: [method details](docs/method.md#cvae-baseline).
+
 ## Metrics
 
 Names are `<component>/<name>_<split>`: each W&B section is one component, and
@@ -189,6 +229,28 @@ validation split, clean latents, computed at each log step).
 | balance | `grad_norm_representation_train`, `grad_norm_actor_train` | Pre-clip gradient norms | spikes or clipping |
 | | `crl_to_rec_val`, `q_to_bc_val` | Gradient ratio of each optimizer's two terms | one term dominates |
 | evaluation | `<task>/success`, `overall_success` | Task success | |
+
+CVAE runs log the critic metrics above (`loss`, `scale_train`, `auc_<k>_val`,
+`action_to_state_effect_val`) and these instead of the CRAFT decoder, latent,
+actor and balance rows:
+
+| Component | Metric | Diagnoses | Problem when |
+| --- | --- | --- | --- |
+| decoder | `rec_train` (sampled z) / `rec_val` (mean) | Reconstruction | high |
+| | `rec_to_shuffled_val` | rec / rec with batch-shuffled latents | near 1: decoder ignores `z` |
+| latent | `kl_train`, `kl_val` | KL(q &#124;&#124; p) per dimension | near 0: posterior collapse; growing: prior cannot follow |
+| | `active_fraction_val` | Share of dimensions whose spread across samples exceeds the posterior noise | low: collapse |
+| | `mu_rms_val`, `posterior_std_val` | Latent scale (fixed only by the KL) and noise | scale drifting; std at its floor (deterministic AE) |
+| prior | `score_gain_val`, `action_mse_rel_val`, `goal_sensitivity_val` | BC policy (decoded mean) vs data: critic gain, distance / data variance, action change when goals swap | goal sensitivity near 0: goal-blind BC |
+| actor | `q_loss_train`, `kl_train`, `alpha_train` | Guidance term; KL(pi &#124;&#124; p) per dimension vs `target_kl`; dual variable | KL far from target with alpha at an extreme |
+| | `score_gain_train`, `score_gain_val` | Actor vs data under the critic | not above `prior/score_gain_val`: guidance gives nothing |
+| | `action_mse_rel_val`, `goal_sensitivity_val` | As for the prior | action MSE > 1: off the data |
+| | `cycle_mse_rel_val` | Re-encoding error of the actor mean / latent variance | large: decoder input unlike training |
+| | `sample_score_drop_val` | Score of the mean minus a sampled latent | large: success relies on the mode |
+| | `std_ratio_val` | std of pi / std of the prior | near 0: actor collapsed to a point |
+| balance | `grad_norm_{representation,prior,actor}_train` | Pre-clip gradient norms | spikes or clipping |
+| | `crl_to_rec_val`, `crl_to_kl_val` | Gradient ratios on the shared encoder | one term dominates |
+| | `q_to_kl_val` | Guidance vs alpha-weighted KL on the actor | one term dominates |
 
 `time/` holds per-step data wait and update time.
 
@@ -220,15 +282,16 @@ uv run python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
 ```
 
 Resume creates a new session under the original run; evaluation writes outside
-it. Original metadata/metrics remain immutable. Checkpoint **v6** stores both
-models, both optimizers, RNG, sampler and schedule state; older checkpoints are
+it. Original metadata/metrics remain immutable. Checkpoint **v6** stores every
+agent module and optimizer (CVAE: also prior, alpha and the actor-copied flag),
+RNG, sampler and schedule state; older checkpoints are
 rejected. Code changes on resume require `--allow-code-change`. Data prefetch
 settings may change on resume. Ctrl-C saves the latest accepted update.
 
 | Directory/file (under `src/craft/`) | Responsibility |
 | --- | --- |
-| `models/tokens.py`, `models/representation.py` | Token Mixer, representation, decoder, actor |
-| `agents/craft.py`, `losses/` | Gradient ownership, stages, optimizers, diagnostics |
+| `models/tokens.py`, `models/representation.py`, `models/cvae.py` | Token Mixer, representation, decoder, actors; CVAE posterior/prior/actor |
+| `agents/craft.py`, `agents/cvae.py`, `agents/common.py`, `losses/` | Gradient ownership, stages, optimizers, diagnostics; shared finite-commit updates |
 | `policies/`, `evaluators/` | Inference composition and task rollouts |
 | `config.py`, `experiments.py`, `cli.py` | Strict settings, assembly, initialization, entry points |
 | `data/`, `envs/`, `trainers/`, `utils/` | Sampling, OGBench, scheduling, RNG/session/checkpoint services |

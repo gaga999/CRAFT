@@ -3,12 +3,14 @@
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from omegaconf import OmegaConf
 
 
 @dataclass
 class AgentConfig:
+    method: str = "craft"
     chunk_length: int = 5
     # Representation capacity, per component.
     action_encoder_width: int = 128
@@ -52,6 +54,55 @@ class AgentConfig:
 
 
 @dataclass
+class CVAEAgentConfig:
+    """CVAE baseline on the CRL latent (agents/cvae.py); shares CRAFT's
+    representation keys. KL terms are per latent dimension."""
+
+    method: str = "cvae"
+    chunk_length: int = 5
+    action_encoder_width: int = 128
+    action_encoder_depth: int = 4
+    exchange_every: int = 2
+    latent_dim: int = 8
+    state_encoder_width: int = 128
+    state_encoder_depth: int = 1
+    goal_encoder_width: int = 128
+    goal_encoder_depth: int = 2
+    head_width: int = 128
+    head_depth: int = 1
+    embedding_dim: int = 128
+    decoder_width: int = 128
+    decoder_depth: int = 2
+    similarity: str = "cosine"
+    max_scale: float = 30.0
+    contrastive_loss: str = "balanced_binary_nce"
+    contrastive_symmetric: bool = False
+    reconstruction_weight: float = 1.0
+    # beta of KL(q || sg p). SPiRL kitchen: 5e-4 against a 0.5 * MSE (unit
+    # Gaussian NLL) reconstruction, i.e. 1e-3 against MSE.
+    kl_weight: float = 0.001
+    learning_rate: float = 0.0003
+    weight_decay: float = 0.01
+    max_grad_norm: float = 10.0
+    # Prior p(z|s,g) and actor pi(z|s,g) share one architecture.
+    policy_width: int = 256
+    policy_depth: int = 3
+    policy_inputs: list[str] = field(default_factory=list)
+    policy_weight_decay: float = 0.0
+    prior_learning_rate: float = 0.0003
+    actor_learning_rate: float = 0.0003
+    # "prior": the actor copies the prior before its first update (SPiRL).
+    actor_init: str = "prior"
+    # Target KL(pi || p) per latent dimension; SPiRL kitchen: 5 nats over 10.
+    target_kl: float = 0.5
+    initial_alpha: float = 1.0
+    alpha_learning_rate: float = 0.0003
+
+
+AGENT_SCHEMAS = {"craft": AgentConfig, "cvae": CVAEAgentConfig}
+
+
+@dataclass
 class DataConfig:
     name: str = "puzzle-3x3-noisy-v0"
     directory: str = "data/ogbench"
@@ -83,6 +134,10 @@ class EvaluationConfig:
     episodes: int = 10
     execution_length: int = 1
     task_ids: list[int] = field(default_factory=list)
+    # cvae only: evaluate the guided actor or the BC prior, at the latent
+    # mean or a sample (evaluation RNG stream).
+    policy: str = "actor"
+    latent: str = "mean"
 
 
 @dataclass
@@ -103,7 +158,8 @@ class LoggingConfig:
 class ExperimentConfig:
     seed: int = 0
     output_dir: str = "runs/puzzle"
-    agent: AgentConfig = field(default_factory=AgentConfig)
+    # AgentConfig or CVAEAgentConfig, chosen by agent.method (see load_config).
+    agent: Any = field(default_factory=AgentConfig)
     data: DataConfig = field(default_factory=DataConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
     evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
@@ -128,11 +184,20 @@ def finite_float(value, name, minimum=0, strict=True):
 
 
 def validate_agent(config):
-    expected = set(OmegaConf.to_container(OmegaConf.structured(AgentConfig)))
+    method = config.get("method") if isinstance(config, dict) else None
+    if method not in AGENT_SCHEMAS:
+        raise ValueError(f"agent.method must be one of {tuple(AGENT_SCHEMAS)}")
+    schema = AGENT_SCHEMAS[method]
+    expected = set(OmegaConf.to_container(OmegaConf.structured(schema)))
     if set(config) != expected:
         raise ValueError(
-            f"Agent configuration keys differ: {set(config) ^ expected}. Capacity keys are per component (e.g. action_encoder_width, goal_encoder_depth)."
+            f"Agent configuration keys for method {method!r} differ: {set(config) ^ expected}. Capacity keys are per component (e.g. action_encoder_width, goal_encoder_depth)."
         )
+    _validate_shared(config)
+    (_validate_craft if method == "craft" else _validate_cvae)(config)
+
+
+def _validate_shared(config):
     for key in (
         "chunk_length",
         "action_encoder_width",
@@ -147,30 +212,69 @@ def validate_agent(config):
         "embedding_dim",
         "decoder_width",
         "decoder_depth",
-        "actor_width",
-        "actor_depth",
     ):
+        positive_int(config[key], f"agent.{key}")
+    for key in ("learning_rate", "max_grad_norm"):
+        finite_float(config[key], f"agent.{key}")
+    for key in ("reconstruction_weight", "weight_decay"):
+        finite_float(config[key], f"agent.{key}", strict=False)
+    finite_float(config["max_scale"], "agent.max_scale", 1)
+    for key, allowed in (
+        ("similarity", ("cosine", "dot")),
+        ("contrastive_loss", ("binary_nce", "balanced_binary_nce", "infonce")),
+    ):
+        if config[key] not in allowed:
+            raise ValueError(f"agent.{key} must be one of {allowed}")
+    if type(config["contrastive_symmetric"]) is not bool:
+        raise ValueError("agent.contrastive_symmetric must be a bool")
+
+
+def _validate_inputs(inputs, name):
+    if len(set(inputs)) != len(inputs) or not set(inputs) <= {
+        "goal_embedding",
+        "state_embedding",
+    }:
+        raise ValueError(
+            f"agent.{name} must be a unique subset of [goal_embedding, state_embedding]"
+        )
+
+
+def _validate_cvae(config):
+    positive_int(config["latent_dim"], "agent.latent_dim")
+    for key in ("policy_width", "policy_depth"):
+        positive_int(config[key], f"agent.{key}")
+    for key in (
+        "prior_learning_rate",
+        "actor_learning_rate",
+        "alpha_learning_rate",
+        "target_kl",
+        "initial_alpha",
+    ):
+        finite_float(config[key], f"agent.{key}")
+    for key in ("kl_weight", "policy_weight_decay"):
+        finite_float(config[key], f"agent.{key}", strict=False)
+    if config["actor_init"] not in ("prior", "random"):
+        raise ValueError("agent.actor_init must be one of ('prior', 'random')")
+    _validate_inputs(config["policy_inputs"], "policy_inputs")
+
+
+def _validate_craft(config):
+    for key in ("actor_width", "actor_depth"):
         positive_int(config[key], f"agent.{key}")
     # Normalized latents have Z-2 degrees of freedom per action token.
     positive_int(config["latent_dim"], "agent.latent_dim", 3)
-    for key in ("learning_rate", "actor_learning_rate", "max_grad_norm"):
-        finite_float(config[key], f"agent.{key}")
+    finite_float(config["actor_learning_rate"], "agent.actor_learning_rate")
     for key in (
-        "reconstruction_weight",
         "bc_weight",
         "latent_noise",
-        "weight_decay",
         "actor_weight_decay",
         "advantage_beta",
     ):
         finite_float(config[key], f"agent.{key}", strict=False)
-    finite_float(config["max_scale"], "agent.max_scale", 1)
     finite_float(
         config["advantage_max_weight"], "agent.advantage_max_weight", 1, strict=False
     )
     choices = {
-        "similarity": ("cosine", "dot"),
-        "contrastive_loss": ("binary_nce", "balanced_binary_nce", "infonce"),
         "actor_output": ("latent", "action"),
         "guidance": ("reencoded", "latent"),
         "bc_weighting": ("none", "advantage"),
@@ -179,32 +283,34 @@ def validate_agent(config):
     for key, allowed in choices.items():
         if config[key] not in allowed:
             raise ValueError(f"agent.{key} must be one of {allowed}")
-    if type(config["contrastive_symmetric"]) is not bool:
-        raise ValueError("agent.contrastive_symmetric must be a bool")
     if config["actor_output"] == "action" and config["guidance"] == "latent":
         raise ValueError(
             "agent.guidance=latent scores the actor's latent, which agent.actor_output=action does not produce; use guidance=reencoded"
         )
-    inputs = config["actor_inputs"]
-    if len(set(inputs)) != len(inputs) or not set(inputs) <= {
-        "goal_embedding",
-        "state_embedding",
-    }:
-        raise ValueError(
-            "agent.actor_inputs must be a unique subset of [goal_embedding, state_embedding]"
-        )
+    _validate_inputs(config["actor_inputs"], "actor_inputs")
 
 
 LEGACY_AGENT_DEFAULTS = {
+    "method": "craft",
     "actor_output": "latent",
     "contrastive_loss": "binary_nce",
     "contrastive_symmetric": False,
 }
 
 
+LEGACY_EVALUATION_DEFAULTS = {"policy": "actor", "latent": "mean"}
+
+
 def upgrade_saved_config(config):
-    """A saved run's config with agent keys it predates filled by their legacy value."""
-    return {**config, "agent": {**LEGACY_AGENT_DEFAULTS, **config["agent"]}}
+    """A saved run's config with keys it predates filled by their legacy value.
+
+    Only CRAFT runs predate `agent.method`, so CRAFT legacy keys apply to them.
+    """
+    agent = config["agent"]
+    if agent.get("method", "craft") == "craft":
+        agent = {**LEGACY_AGENT_DEFAULTS, **agent}
+    evaluation = {**LEGACY_EVALUATION_DEFAULTS, **config["evaluation"]}
+    return {**config, "agent": agent, "evaluation": evaluation}
 
 
 def load_config(path, overrides=()):
@@ -212,8 +318,13 @@ def load_config(path, overrides=()):
     supplied = OmegaConf.merge(
         OmegaConf.load(path), OmegaConf.from_dotlist(list(overrides))
     )
-    # Structured merge rejects unknown keys. Disable conversion during validation.
-    merged = OmegaConf.merge(OmegaConf.structured(ExperimentConfig), supplied)
+    # The agent schema follows agent.method; a structured merge rejects
+    # unknown keys. Disable conversion during validation.
+    method = OmegaConf.select(supplied, "agent.method", default="craft")
+    if method not in AGENT_SCHEMAS:
+        raise ValueError(f"agent.method must be one of {tuple(AGENT_SCHEMAS)}")
+    schema = OmegaConf.structured(ExperimentConfig(agent=AGENT_SCHEMAS[method]()))
+    merged = OmegaConf.merge(schema, supplied)
     config = OmegaConf.to_container(merged, resolve=True, throw_on_missing=True)
     raw = OmegaConf.to_container(supplied, resolve=True, throw_on_missing=True)
 
@@ -273,6 +384,21 @@ def validate_config(config):
         positive_int(config["evaluation"][key], f"evaluation.{key}")
     if config["evaluation"]["execution_length"] > config["agent"]["chunk_length"]:
         raise ValueError("execution_length must not exceed chunk_length")
+    evaluation = config["evaluation"]
+    if evaluation["policy"] not in ("actor", "prior") or evaluation["latent"] not in (
+        "mean",
+        "sample",
+    ):
+        raise ValueError(
+            "evaluation.policy must be actor|prior and evaluation.latent mean|sample"
+        )
+    if config["agent"]["method"] == "craft" and (
+        evaluation["policy"],
+        evaluation["latent"],
+    ) != ("actor", "mean"):
+        raise ValueError(
+            "CRAFT has only a deterministic actor; evaluation.policy/latent apply to method=cvae"
+        )
     tasks = config["evaluation"]["task_ids"]
     for task in tasks:
         positive_int(task, "task_id")
@@ -280,13 +406,18 @@ def validate_config(config):
         raise ValueError("task_ids must be unique")
     init = config["init"]
     modules = init["modules"]
+    allowed = (
+        ("representation", "prior", "actor")
+        if config["agent"]["method"] == "cvae"
+        else ("representation", "actor")
+    )
     if (
         not modules
         or len(set(modules)) != len(modules)
-        or not set(modules) <= {"representation", "actor"}
+        or not set(modules) <= set(allowed)
     ):
         raise ValueError(
-            "init.modules must be a nonempty unique subset of [representation, actor]"
+            f"init.modules must be a nonempty unique subset of {list(allowed)}"
         )
     if init["checkpoint"] is not None and (
         not isinstance(init["checkpoint"], str) or not init["checkpoint"].strip()

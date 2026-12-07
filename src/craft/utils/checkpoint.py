@@ -56,7 +56,7 @@ def read_checkpoint(path):
     payload = serialization.msgpack_restore(raw)
     if not isinstance(payload, dict) or payload.get("format_version") != FORMAT_VERSION:
         raise ValueError(
-            "Unsupported checkpoint format; expected v6 latent-actor agent (representation, actor and their optimizers). Start a new run for older checkpoints."
+            "Unsupported checkpoint format; expected v6 (agent modules, their optimizers, step and RNG). Start a new run for older checkpoints."
         )
     if not isinstance(payload.get("agent"), dict) or not isinstance(
         payload.get("run_state"), str

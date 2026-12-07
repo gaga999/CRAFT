@@ -32,3 +32,21 @@
   code. `init.checkpoint` copies selected module parameters only, so earlier v6
   runs can still initialize new runs. Saved configs without `actor_output`
   are read as `latent`; `actor` copies require equal `actor_output`.
+
+## CVAE (`agent.method: cvae`)
+
+- Representation: `posterior(s, A) -> (mu, log_std) [B,H,Z]`; `latent(s, A) =
+  mu` (no LayerNorm). `phi`, `score`, `decode` as above; `phi` reads `mu`, so
+  it is a function of `(s, A)` only.
+- Prior and actor: `(s, g[, condition]) -> (mu, log_std) [B,H,Z]`,
+  `log_std` smoothly bounded to (-10, 2); `condition` is the detached features
+  named by `policy_inputs`. Policy: `decode(s, mu)` (`evaluation.latent:
+  mean`) or `decode(s, mu + std * eps)` with the evaluation key (`sample`);
+  `evaluation.policy` selects actor or prior.
+- Ownership: representation optimizer: CRL + rec + KL(q || sg p); prior: KL(sg q
+  || p); actor: guidance + sg(alpha) KL(pi || sg p); alpha: dual. `representation`
+  trains representation and prior; `actor` trains actor and alpha; `joint`
+  all. Training randomness: one posterior draw (representation stages) and
+  one actor draw (actor stages) per step from `updates`.
+- `actor_initialized` (checkpointed) records the one-time prior-to-actor copy;
+  `init.modules` containing `actor` sets it.

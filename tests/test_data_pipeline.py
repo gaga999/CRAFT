@@ -330,8 +330,8 @@ class SchedulingTests(unittest.TestCase):
             "data.device_prefetch=0",
         ):
             with self.assertRaises(ValueError):
-                load_config("configs/experiment/smoke.yaml", [override])
-        config = load_config("configs/experiment/smoke.yaml")
+                load_config("tests/fixtures/craft_smoke.yaml", [override])
+        config = load_config("tests/fixtures/craft_smoke.yaml")
         saved = {"step": 0, "config": deepcopy(config)}
         for key in ("workers", "prefetch_batches", "device_prefetch"):
             del saved["config"]["data"][key]
