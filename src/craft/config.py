@@ -27,17 +27,15 @@ class AgentConfig:
     # Critic score: "cosine" (t * cos + b, t <= max_scale) or "dot" (phi.psi/sqrt(D) + b).
     similarity: str = "cosine"
     max_scale: float = 30.0
-    # Actor.
-    actor_width: int = 256
-    actor_depth: int = 3
+    # FQL policy: BC flow and one-step actor, each actor_width x actor_depth.
+    actor_width: int = 512
+    actor_depth: int = 4
     actor_inputs: list[str] = field(default_factory=list)
     actor_output: str = "latent"
     guidance: str = "reencoded"
-    bc_weight: float = 1.0
-    bc_weighting: str = "none"
-    advantage_beta: float = 1.0
-    advantage_max_weight: float = 100.0
-    advantage_baseline: str = "actor"
+    # FQL alpha (normalized Q loss): weight of distillation to the flow.
+    distill_weight: float = 1.0
+    flow_steps: int = 10
     # Objectives and optimization.
     # Balanced binary NCE weighs the positive and the mean negative equally.
     contrastive_loss: str = "balanced_binary_nce"
@@ -83,12 +81,16 @@ class EvaluationConfig:
     episodes: int = 10
     execution_length: int = 1
     task_ids: list[int] = field(default_factory=list)
+    # actor: one-step FQL actor; flow: the BC flow it distills (baseline).
+    policy: str = "actor"
 
 
 @dataclass
 class InitConfig:
     checkpoint: str | None = None
-    modules: list[str] = field(default_factory=lambda: ["representation", "actor"])
+    modules: list[str] = field(
+        default_factory=lambda: ["representation", "flow", "actor"]
+    )
 
 
 @dataclass
@@ -149,6 +151,7 @@ def validate_agent(config):
         "decoder_depth",
         "actor_width",
         "actor_depth",
+        "flow_steps",
     ):
         positive_int(config[key], f"agent.{key}")
     # Normalized latents have Z-2 degrees of freedom per action token.
@@ -157,24 +160,18 @@ def validate_agent(config):
         finite_float(config[key], f"agent.{key}")
     for key in (
         "reconstruction_weight",
-        "bc_weight",
+        "distill_weight",
         "latent_noise",
         "weight_decay",
         "actor_weight_decay",
-        "advantage_beta",
     ):
         finite_float(config[key], f"agent.{key}", strict=False)
     finite_float(config["max_scale"], "agent.max_scale", 1)
-    finite_float(
-        config["advantage_max_weight"], "agent.advantage_max_weight", 1, strict=False
-    )
     choices = {
         "similarity": ("cosine", "dot"),
         "contrastive_loss": ("binary_nce", "balanced_binary_nce", "infonce"),
         "actor_output": ("latent", "action"),
         "guidance": ("reencoded", "latent"),
-        "bc_weighting": ("none", "advantage"),
-        "advantage_baseline": ("actor", "batch"),
     }
     for key, allowed in choices.items():
         if config[key] not in allowed:
@@ -193,18 +190,6 @@ def validate_agent(config):
         raise ValueError(
             "agent.actor_inputs must be a unique subset of [goal_embedding, state_embedding]"
         )
-
-
-LEGACY_AGENT_DEFAULTS = {
-    "actor_output": "latent",
-    "contrastive_loss": "binary_nce",
-    "contrastive_symmetric": False,
-}
-
-
-def upgrade_saved_config(config):
-    """A saved run's config with agent keys it predates filled by their legacy value."""
-    return {**config, "agent": {**LEGACY_AGENT_DEFAULTS, **config["agent"]}}
 
 
 def load_config(path, overrides=()):
@@ -271,6 +256,8 @@ def validate_config(config):
         positive_int(config["train"][key], f"train.{key}")
     for key in ("episodes", "execution_length"):
         positive_int(config["evaluation"][key], f"evaluation.{key}")
+    if config["evaluation"]["policy"] not in ("actor", "flow"):
+        raise ValueError("evaluation.policy must be actor or flow")
     if config["evaluation"]["execution_length"] > config["agent"]["chunk_length"]:
         raise ValueError("execution_length must not exceed chunk_length")
     tasks = config["evaluation"]["task_ids"]
@@ -283,10 +270,10 @@ def validate_config(config):
     if (
         not modules
         or len(set(modules)) != len(modules)
-        or not set(modules) <= {"representation", "actor"}
+        or not set(modules) <= {"representation", "flow", "actor"}
     ):
         raise ValueError(
-            "init.modules must be a nonempty unique subset of [representation, actor]"
+            "init.modules must be a nonempty unique subset of [representation, flow, actor]"
         )
     if init["checkpoint"] is not None and (
         not isinstance(init["checkpoint"], str) or not init["checkpoint"].strip()

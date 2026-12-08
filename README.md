@@ -1,11 +1,13 @@
-# CRAFT latent-actor POC
+# CRAFT FQL-policy POC
 
 **Contrastive Representation for Action Flow and Temporal Abstraction**
 
 A Flax NNX proof of concept that generates action chunks in a CRL-shaped
 latent space. The CRL state-action encoder produces a per-action latent that
-both feeds the contrastive head and decodes back to the chunk; an actor
-generates that latent and is guided by the critic score. Standard vector-state,
+both feeds the contrastive head and decodes back to the chunk. The policy is
+[flow Q-learning](https://arxiv.org/abs/2502.02538) (FQL) in that latent: a BC
+flow models the data latents, and a one-step actor is distilled from it while
+being guided by the critic score. Standard vector-state,
 continuous-action OGBench is supported. This is an experimental method, not a
 validated learning result.
 
@@ -28,7 +30,7 @@ The W&B display name defaults to the session directory name; set it with
 `--name` or `logging.name` to find ablations by name:
 
 ```bash
-uv run craft --config configs/experiment/cube_double_play.yaml --name awbc-actor agent.bc_weighting=advantage
+uv run craft --config configs/experiment/cube_double_play.yaml --name fql-alpha3 agent.distill_weight=3.0
 ```
 
 ### GPU (NVIDIA Linux)
@@ -78,40 +80,46 @@ z~ = LN(z + sigma*eps)   (one sample, read by BOTH the head and the decoder)
 critic logit: cosine  t * unit(phi).unit(psi) + b, t <= max_scale
               dot     phi.psi / sqrt(D) + b      (no normalization, no temperature)
 reconstruction: decoder(s, z~) -> A
-actor: (s, g[, sg psi(g), sg e_s(s)]) -> MLP -> LayerNorm -> z_hat -> decoder -> A_hat
-actor loss: -score(s, E(s, A_hat), g) / sg(mean|score|) + bc_weight * mean_i w_i |z_hat_i - sg(z_i)|^2
+FQL policy (c = [sg psi(g), sg e_s(s)] per actor_inputs; eps, x_0 ~ N(0, I) [H, Z])
+flow:    v(s, g, c, x_t, t),  x_t = (1-t) x_0 + t y,  y = sg(z);  loss mean |v - (y - x_0)|^2
+teacher: LN(Euler_{flow_steps}(v, eps))                      (no gradient)
+actor:   z_hat = LN(mu(s, g, c, eps)) -> decoder -> A_hat
+actor loss: -score(s, E(s, A_hat), g) / sg(mean|score|) + distill_weight * mean |z_hat - teacher|^2
 actor_output: action   (ablation; representation and decoder training unchanged)
-actor: (s, g[, sg psi(g), sg e_s(s)]) -> MLP -> tanh -> A_hat [H, A]
-actor loss: -score(s, E(s, A_hat), g) / sg(mean|score|) + bc_weight * mean_i w_i |A_hat_i - A_i|^2
+y = A [H, A]; teacher = clip(Euler(...)); A_hat = clip(mu); distillation on unclipped mu (FQL)
+inference: decoder(s, LN(mu(s, g, c, eps))), eps ~ N(0, I) from the evaluation key
 ```
 
 `score` is the logit without `b`, computed with the true state. With the default
 `guidance: reencoded` the actor is scored on the latent of the chunk it would
 execute; `guidance: latent` scores `z_hat` directly (exploitable, kept as an
-ablation). Representation weights (CRL + `reconstruction_weight` x
-reconstruction, AdamW with `weight_decay` on weight matrices) and actor weights
-(`actor_weight_decay`) have separate optimizers; the actor differentiates
-through fixed representation weights and reads detached representation
-features. See [contracts](docs/interfaces.md) and [method decisions](docs/method.md).
+ablation). Representation (CRL + `reconstruction_weight` x reconstruction,
+AdamW with `weight_decay` on weight matrices), flow and actor
+(`actor_learning_rate`, `actor_weight_decay`) have separate optimizers; the
+actor differentiates through fixed representation weights, and both policy
+networks read detached representation features. See [contracts](docs/interfaces.md) and [method decisions](docs/method.md).
 
 ### Options
 
 | Key | Values | Effect |
 | --- | --- | --- |
-| `<component>_width`, `<component>_depth` | component: `action_encoder`, `state_encoder`, `goal_encoder`, `head`, `decoder`, `actor` | Capacity per component (`decoder_width`; `action_encoder_depth` is Mixer blocks; others are MLP hidden layers). Defaults reproduce the earlier shared-width model |
+| `<component>_width`, `<component>_depth` | component: `action_encoder`, `state_encoder`, `goal_encoder`, `head`, `decoder` | Capacity per component (`decoder_width`; `action_encoder_depth` is Mixer blocks; others are MLP hidden layers). Defaults reproduce the earlier shared-width model |
 | `similarity` | `cosine` (default), `dot` | Critic logit form; `max_scale` applies to `cosine` only |
 | `contrastive_loss` | `balanced_binary_nce` (default), `binary_nce`, `infonce` | Critic objective. Balanced: `0.5 * (mean positive + mean negative)` sigmoid loss, bias initialized at 0. `binary_nce` sums the B-1 negatives per anchor (bias `-log(B-1)`); runs saved before this option load as `binary_nce` |
 | `contrastive_symmetric` | `false` (default), `true` | Also apply the loss over goals (logits transposed) and average |
-| `actor_inputs` | subset of `goal_embedding`, `state_embedding` | Extra detached actor inputs `psi(g)` and `e_s(s)` |
-| `actor_output` | `latent` (default), `action` | Actor generates `z_hat` for the decoder, or the tanh action chunk directly (BC on dataset chunks; requires `guidance: reencoded`). See [actor-output ablation](#actor-output-ablation) |
-| `bc_weighting` | `none` (default), `advantage` | Per-sample BC weight `w = min(exp(advantage_beta * A), advantage_max_weight)`, `A = (score(s, z_data, g) - baseline) / sg(mean abs score)` |
-| `advantage_baseline` | `actor` (default), `batch` | `actor`: the actor's own guided score per sample. `batch`: the batch-mean dataset score, which mixes states and goals and so also favours easy goals |
+| `actor_inputs` | subset of `goal_embedding`, `state_embedding` | Extra detached flow/actor inputs `psi(g)` and `e_s(s)` |
+| `actor_output` | `latent` (default), `action` | Flow and actor work on `z` for the decoder, or on the action chunk directly (requires `guidance: reencoded`). See [actor-output ablation](#actor-output-ablation) |
+| `actor_width`, `actor_depth` | 512, 4 | Size of the flow and of the actor (each; FQL default) |
+| `distill_weight` | float >= 0 (1; 3 for antsoccer) | FQL `alpha`: distillation weight against the normalized Q term |
+| `flow_steps` | int (10) | Euler steps of the teacher and of the flow policy (FQL default) |
+| `evaluation.policy` | `actor` (default), `flow` | Evaluate the one-step actor, or the BC flow it distills (a BC baseline from the same run) |
 
 ## Stages and initialization
 
 `train.stages` is a list of `representation` (encoder, heads, decoder),
-`actor` (actor only, representation fixed) and `joint` (both, each with its own
-objective from pre-update parameters). Task configs use one `joint` stage;
+`actor` (flow and actor, representation fixed) and `joint` (all, each with its
+own objective from pre-update parameters). Task configs train everything from
+scratch in one `joint` stage, without any checkpoint;
 `smoke.yaml` runs all three in order as an example.
 
 `init.checkpoint` starts a NEW run from another run's parameters:
@@ -122,15 +130,19 @@ uv run craft --config configs/experiment/cube_single_noisy.yaml \
   "train.stages=[{name: actor, steps: 300000}]"
 ```
 
-Only the listed modules' parameters are copied; optimizers, step and the data
-sampler start fresh. The source must come from the same dataset and dimensions,
-and its path, SHA-256, modules and step are recorded in `metadata.json`.
-`actor` is only copied between runs with the same `actor_output`.
+`init.modules` is a subset of `representation`, `flow`, `actor`. Only the
+listed modules' parameters are copied; optimizers, step and the data sampler
+start fresh. The source must come from the same dataset and dimensions, and its
+path, SHA-256, modules and step are recorded in `metadata.json`. `flow` and
+`actor` are only copied between runs with the same `actor_output` and
+`actor_inputs`. A v6 checkpoint (the `zgen` deterministic actor) can initialize
+`representation` only, which gives the cleanest comparison: both policies on
+one frozen representation.
 
 ## Actor-output ablation
 
-`agent.actor_output=action` changes only the actor's output space and its BC
-target. Representation training never reads the actor, so with the same seed
+`agent.actor_output=action` changes only the space of the flow and the actor
+(Q-chunking-style FQL on the action chunk). Representation training never reads the actor, so with the same seed
 both modes initialize and train the representation identically (up to XLA
 rounding). Confounds that remain are listed in
 [method details](docs/method.md#actor-output-ablation).
@@ -157,8 +169,8 @@ done
 
 Compare `evaluation/overall_success`, `actor/score_gain_val`,
 `actor/action_mse_rel_val`, `actor/goal_sensitivity_val` and
-`balance/q_to_bc_val`; `actor/bc_train` is in latent units for one mode and
-action units for the other.
+`balance/q_to_distill_val`; `flow/loss_*` and `actor/distill_*` are in latent
+units for one mode and action units for the other.
 
 ## Metrics
 
@@ -178,16 +190,19 @@ validation split, clean latents, computed at each log step).
 | | `rec_noisy_val` | Robustness at the training noise level | far above `rec_val` |
 | | `rec_shuffled_val` | Decoder uses `z` | close to `rec_val` |
 | latent | `batch_std_val` | Spread of `z` across samples | near 0: collapse |
-| actor | `q_loss_train`, `bc_train` | Loss terms (BC after weighting, in the `actor_output` space) | |
+| flow | `loss_train` / `loss_val` | Flow matching (BC) | gap widens or no decrease |
+| | `score_gain_val`, `action_mse_rel_val`, `goal_sensitivity_val` | The BC teacher, as the actor rows below | goal sensitivity near 0: goal-blind BC |
+| actor | `q_loss_train`, `distill_train` / `distill_val` | Loss terms; distance from the teacher (same noise) | distill growing: actor left the teacher |
 | | `score_gain_train`, `score_gain_val` | Executed chunk vs dataset chunk under the critic | <= 0: guidance gives nothing |
+| | `score_over_flow_val` | Actor vs its teacher under the critic (same noise) | <= 0: guidance adds nothing to BC |
 | | `score_data_val` | Level of dataset scores | reference for the two above |
 | | `exploit_gap_val` (latent output) | Latent scored above its executed chunk | large: latent exploitation |
 | | `action_mse_rel_val` | Actor-vs-data action MSE / data action variance | > 1: out of distribution |
 | | `latent_mse_val`, `cycle_mse_val` (latent output) | Distance from data latents; off the encoder's image | cycle large: decoder input unlike training |
 | | `goal_sensitivity_val` | Action change when goals are swapped / data variance | near 0: actor ignores the goal |
-| | `advantage_train`, `weight_mean_*`, `weight_clipped_*` (advantage BC) | Weight distribution | most weights clipped or all near 1 |
-| balance | `grad_norm_representation_train`, `grad_norm_actor_train` | Pre-clip gradient norms | spikes or clipping |
-| | `crl_to_rec_val`, `q_to_bc_val` | Gradient ratio of each optimizer's two terms | one term dominates |
+| | `noise_sensitivity_val` | Action change between two noise draws / data variance | near 0: deterministic actor |
+| balance | `grad_norm_{representation,flow,actor}_train` | Pre-clip gradient norms | spikes or clipping |
+| | `crl_to_rec_val`, `q_to_distill_val` | Gradient ratio of each two-term objective (distillation weighted) | one term dominates |
 | evaluation | `<task>/success`, `overall_success` | Task success | |
 
 `time/` holds per-step data wait and update time.
@@ -220,14 +235,15 @@ uv run python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
 ```
 
 Resume creates a new session under the original run; evaluation writes outside
-it. Original metadata/metrics remain immutable. Checkpoint **v6** stores both
-models, both optimizers, RNG, sampler and schedule state; older checkpoints are
-rejected. Code changes on resume require `--allow-code-change`. Data prefetch
+it. Original metadata/metrics remain immutable. Checkpoint **v7** stores the
+representation, flow, actor, their optimizers, RNG, sampler and schedule state;
+older checkpoints are rejected (v6 can only initialize a representation).
+`scripts/evaluate.py ... evaluation.policy=flow` evaluates the BC flow. Code changes on resume require `--allow-code-change`. Data prefetch
 settings may change on resume. Ctrl-C saves the latest accepted update.
 
 | Directory/file (under `src/craft/`) | Responsibility |
 | --- | --- |
-| `models/tokens.py`, `models/representation.py` | Token Mixer, representation, decoder, actor |
+| `models/tokens.py`, `models/representation.py`, `models/flow.py` | Token Mixer, representation, decoder; FQL flow and one-step actor |
 | `agents/craft.py`, `losses/` | Gradient ownership, stages, optimizers, diagnostics |
 | `policies/`, `evaluators/` | Inference composition and task rollouts |
 | `config.py`, `experiments.py`, `cli.py` | Strict settings, assembly, initialization, entry points |

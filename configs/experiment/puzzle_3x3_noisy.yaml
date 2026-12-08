@@ -20,19 +20,18 @@ agent:
   # Critic score: cosine (t * cos + b, t <= max_scale) or dot (phi.psi / sqrt(D) + b).
   similarity: cosine
   max_scale: 30.0
-  # Actor. actor_inputs: subset of [goal_embedding, state_embedding].
-  actor_width: 256
-  actor_depth: 3
+  # FQL policy: BC flow + one-step actor, each actor_width x actor_depth
+  # (512 x 4: official FQL network size).
+  # actor_inputs: subset of [goal_embedding, state_embedding].
+  actor_width: 512
+  actor_depth: 4
   actor_inputs: []
-  # actor_output: latent (actor -> z -> decoder) | action (actor -> tanh chunk, ablation).
+  # actor_output: latent (flow/actor in z, decoded) | action (on the chunk, ablation).
   actor_output: latent
   guidance: reencoded
-  bc_weight: 1.0
-  # bc_weighting: none | advantage (exp(beta * A) clipped; baseline actor | batch).
-  bc_weighting: none
-  advantage_beta: 1.0
-  advantage_max_weight: 100.0
-  advantage_baseline: actor
+  # FQL alpha with normalized Q loss, in latent units; unvalidated (sweep 0.3-10).
+  distill_weight: 1.0
+  flow_steps: 10
   # contrastive_loss: balanced_binary_nce | binary_nce | infonce.
   contrastive_loss: balanced_binary_nce
   contrastive_symmetric: false
@@ -63,9 +62,11 @@ train:
 evaluation:
   episodes: 10
   execution_length: 2
+  # actor: one-step FQL actor | flow: its BC flow teacher.
+  policy: actor
 init:
   checkpoint: null
-  modules: [representation, actor]
+  modules: [representation, flow, actor]
 logging:
   backend: wandb
   project: craft

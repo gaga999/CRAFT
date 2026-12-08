@@ -5,12 +5,14 @@ from math import gcd
 from pathlib import Path
 
 from craft.agents.craft import CRAFTAgent
-from craft.config import upgrade_saved_config, validate_config
+from craft.config import validate_config
 from craft.data.offline import OfflineDataset, synthetic_dataset
 from craft.envs.factory import make_env, make_env_and_datasets
 from craft.evaluators.rollout import evaluate_rollouts
 from craft.trainers.offline import train_offline
 from craft.utils.checkpoint import (
+    FORMAT_VERSION,
+    REPRESENTATION_COMPATIBLE_VERSIONS,
     load_modules,
     read_checkpoint,
     restore_checkpoint,
@@ -43,7 +45,7 @@ def horizon_batches(dataset, batch_size):
 
 
 def check_restore(config, saved, *, evaluate):
-    saved_config = upgrade_saved_config(saved["config"])
+    saved_config = saved["config"]
     fields = (
         ("seed", "agent", "data", "train", "output_dir") if evaluate else tuple(config)
     )
@@ -115,7 +117,15 @@ def run_experiment(
     identity = None
     initial = None
     if saved is None and not evaluate and config["init"]["checkpoint"] is not None:
-        initial = read_checkpoint(config["init"]["checkpoint"])
+        initial = read_checkpoint(
+            config["init"]["checkpoint"], versions=REPRESENTATION_COMPATIBLE_VERSIONS
+        )
+        if initial["format_version"] != FORMAT_VERSION and config["init"][
+            "modules"
+        ] != ["representation"]:
+            raise ValueError(
+                f"init.checkpoint is a v{initial['format_version']} checkpoint without an FQL flow/actor; use init.modules=[representation]"
+            )
     try:
         if evaluate:
             env = make_env(config["data"]["name"])
@@ -172,15 +182,16 @@ def run_experiment(
                 raise ValueError(
                     "init.checkpoint was trained on a different dataset or dimensions"
                 )
-            source_output = upgrade_saved_config(source["config"])["agent"][
-                "actor_output"
+            policy_modules = {"flow", "actor"} & set(config["init"]["modules"])
+            source_agent = source["config"]["agent"]
+            mismatched = [
+                key
+                for key in ("actor_output", "actor_inputs")
+                if source_agent[key] != config["agent"][key]
             ]
-            if (
-                "actor" in config["init"]["modules"]
-                and source_output != config["agent"]["actor_output"]
-            ):
+            if policy_modules and mismatched:
                 raise ValueError(
-                    f"init.checkpoint has a {source_output!r}-output actor but agent.actor_output is {config['agent']['actor_output']!r}; use init.modules=[representation]"
+                    f"init.checkpoint's flow/actor differ in agent.{mismatched}; use init.modules=[representation]"
                 )
             load_modules(initial, agent=agent, modules=config["init"]["modules"])
         if saved is None:
@@ -221,12 +232,9 @@ def run_experiment(
         logger = Logger(session, config)
 
         def evaluation_metrics():
-            return evaluate_rollouts(
-                agent.policy(),
-                env,
-                engine=evaluation_engine,
-                **config["evaluation"],
-            )
+            settings = dict(config["evaluation"])
+            policy = agent.policy(settings.pop("policy"))
+            return evaluate_rollouts(policy, env, engine=evaluation_engine, **settings)
 
         if evaluate:
             logger.log(evaluation_metrics(), step=saved["step"])

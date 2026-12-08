@@ -5,7 +5,7 @@ s -> state encoder e_s;  phi = head([flatten(z); e_s]);  psi = goal_encoder(g)
 similarity "cosine": logit = t * unit(phi).unit(psi) + b, t = min(exp(log_scale), max_scale)
 similarity "dot":    logit = phi.psi / sqrt(D) + b (confidence lives in the norms)
 decoder(s, z) -> A.
-The actor (ChunkActor) outputs a latent for the decoder or the chunk itself.
+The FQL flow and actor (models/flow.py) output latents for the decoder or chunks.
 """
 
 import math
@@ -153,44 +153,3 @@ class Representation(nnx.Module):
 
     def decode(self, states, z):
         return self.decoder(states, z)
-
-
-ACTOR_INPUTS = ("goal_embedding", "state_embedding")
-
-
-def actor_condition_dim(config):
-    sizes = {
-        "goal_embedding": config["embedding_dim"],
-        "state_embedding": config["state_encoder_width"],
-    }
-    return sum(sizes[name] for name in config["actor_inputs"])
-
-
-class ChunkActor(nnx.Module):
-    """Deterministic (s, g[, condition]) -> one chunk-shaped output per sample.
-
-    `output_space` (`agent.actor_output`) selects the only difference:
-    "latent": z_hat [B,H,Z] on the encoder's latent set, executed via the decoder;
-    "action": A_hat [B,H,A] in (-1, 1) via tanh, executed directly.
-    Backbone, widths and inputs are shared; the last layer's width follows the
-    output. `condition` is the detached representation features named by
-    `actor_inputs`; the actor never updates the representation.
-    """
-
-    def __init__(self, observation_dim, action_dim, config, *, rngs):
-        self.output_space = config["actor_output"]
-        width = config["latent_dim"] if self.output_space == "latent" else action_dim
-        self.shape = (config["chunk_length"], width)
-        self.network = MLP(
-            2 * observation_dim + actor_condition_dim(config),
-            (config["actor_width"],) * config["actor_depth"],
-            self.shape[0] * self.shape[1],
-            layer_norm=True,
-            rngs=rngs,
-        )
-
-    def __call__(self, states, goals, condition=None):
-        parts = [states, goals] + ([] if condition is None else [condition])
-        out = self.network(jnp.concatenate(parts, -1))
-        out = out.reshape(states.shape[0], *self.shape)
-        return normalize_latent(out) if self.output_space == "latent" else jnp.tanh(out)

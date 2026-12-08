@@ -1,34 +1,40 @@
-"""Actor objective: normalized critic score plus (weighted) BC.
+"""Flow Q-learning objectives (Park et al. 2025, official `agents/fql.py`).
 
-L = -score / sg(mean|score|) + bc_weight * mean_i(w_i * mean((y_hat_i - sg(y_i))^2))
+flow:  mean |v(s, g, x_t, t) - (y - x_0)|^2,  x_t = (1 - t) x_0 + t y,
+       x_0 ~ N(0, I), t ~ U[0, 1] per sample
+actor: -score / sg(mean|score|) + distill_weight * mean |y_hat - sg(teacher)|^2
 
 y is the dataset latent z (actor_output "latent") or the dataset action chunk
-(actor_output "action"); the BC term's scale therefore depends on the space.
-
-The score normalization follows the reference CRL+AC actor (scale-invariant Q
-term). w_i = 1, or advantage weights exp(beta * A_i) clipped at max_weight,
-with A_i = (score(s, z_data, g) - baseline) / sg(mean|score(s, z_data, g)|).
+(actor_output "action"); every mean runs over batch, chunk and feature axes.
+The score normalization is FQL's `normalize_q_loss` (always on in the
+goal-conditioned GCFQL) and the reference CRL+AC actor's.
 """
 
 import jax
 import jax.numpy as jnp
 
 
-def advantage_weights(data_score, baseline, beta, max_weight):
-    scale = jax.lax.stop_gradient(jnp.abs(data_score).mean() + 1e-6)
-    advantage = jax.lax.stop_gradient((data_score - baseline) / scale)
-    weights = jnp.minimum(jnp.exp(beta * advantage), max_weight)
-    return weights, advantage
+def _require_chunks(*arrays):
+    if any(x.ndim != 3 or x.shape != arrays[0].shape for x in arrays):
+        raise ValueError("Flow/actor tensors must share a [B, H, D] shape")
 
 
-def actor_loss(score, prediction, target, bc_weight, weights=None):
-    """`prediction`, `target`: [B, H, Z] latents or [B, H, A] action chunks."""
-    if prediction.shape != target.shape or prediction.ndim != 3:
-        raise ValueError("BC prediction and target must share a [B, H, D] shape")
+def flow_matching_loss(velocity_fn, target, key):
+    """Conditional flow-matching loss on the linear path from noise to target."""
+    noise_key, time_key = jax.random.split(key)
+    target = jax.lax.stop_gradient(target)
+    x0 = jax.random.normal(noise_key, target.shape, target.dtype)
+    t = jax.random.uniform(time_key, (target.shape[0], 1), target.dtype)
+    x_t = (1 - t[:, :, None]) * x0 + t[:, :, None] * target
+    prediction = velocity_fn(x_t, t)
+    _require_chunks(prediction, target)
+    return jnp.square(prediction - (target - x0)).mean()
+
+
+def actor_loss(score, distilled, teacher, distill_weight):
+    """Normalized guidance plus distillation to the detached flow teacher."""
+    _require_chunks(distilled, teacher)
     scale = jax.lax.stop_gradient(jnp.abs(score).mean() + 1e-6)
     q_loss = -score.mean() / scale
-    per_sample = jnp.square(prediction - jax.lax.stop_gradient(target)).mean((1, 2))
-    if weights is not None:
-        per_sample = jax.lax.stop_gradient(weights) * per_sample
-    bc = per_sample.mean()
-    return q_loss + bc_weight * bc, (q_loss, bc)
+    distill = jnp.square(distilled - jax.lax.stop_gradient(teacher)).mean()
+    return q_loss + distill_weight * distill, (q_loss, distill)

@@ -11,7 +11,7 @@ selected it; anything else is an unvalidated design choice.
 | Critic loss | `balanced_binary_nce` (default): `0.5 * (mean_i softplus(-l_ii) + mean_{i!=j} softplus(l_ij))` | Selected by the project's runs over `binary_nce` and `infonce` (team measurement, not recorded in this repository). Weighs positives and negatives equally, so the critic is not dominated by B-1 easy negatives. |
 | Initialization | `t = 10`; `b = 0` (balanced, InfoNCE) or `-log(B-1)` (`binary_nce`) | Optimal offset for a balanced objective is 0; for binary NCE it is the 1:(B-1) base rate. |
 | Temperature cap | `t = min(exp(log_scale), max_scale)`, `max_scale = 30` | Measured below: a growing `t` made the critic overconfident. CLIP caps its scale for the same reason (at 100). |
-| Weight decay | AdamW, `weight_decay = 0.01` on weight matrices only (`kernel`); none on biases, LayerNorm, positions, `t`, `b`; actor 0 | Train/validation CRL gap below. Unvalidated value; sweep 1e-3 / 1e-2. Decoupled decay acts as lr x wd per step. |
+| Weight decay | AdamW, `weight_decay = 0.01` on weight matrices only (`kernel`); none on biases, LayerNorm, positions, `t`, `b`; flow and actor 0 | Train/validation CRL gap below. Unvalidated value; sweep 1e-3 / 1e-2. Decoupled decay acts as lr x wd per step. |
 | Loss reduction | balanced: means over positives and over negatives; `binary_nce`: sum pairs per anchor, mean over anchors (SigLIP) | Its negative term is 2(B-1) times smaller than in `binary_nce` and its positive term 2 times, which shifts the CRL/reconstruction balance; see below. Reference coefficients are not transferable. |
 | Goals | geometric future (`discount`) for CRL; uniform future in trajectory for the actor | Reference CRL+AC (`value_geom_sample=True`, `actor_geom_sample=False`). |
 | Encoder | token Mixer over `[s, a_1..a_H]`; action tokens -> `Linear(W, Z)` -> parameter-free LayerNorm | Tokens share per-step weights for long chunks. Normalization fixes the latent support (a (Z-2)-sphere of radius sqrt(Z) per token), replacing a KL prior. |
@@ -69,16 +69,60 @@ is therefore attributable to latent BC, not guidance. Hence `guidance:
 reencoded` and noisy CRL; `actor/score_gain_val` measures re-encoded minus
 dataset score.
 
-## Actor
+## FQL policy
 
-`z_hat = LayerNorm(MLP(s, g))`, deterministic, raw inputs. Loss
-`-score / sg(mean|score|) + bc_weight * mean((z_hat - sg(z))^2)`; the score
-normalization is the reference CRL+AC actor's `q_loss`. Score omits `b` (no
-gradient) so normalization reflects similarity; `t` then cancels exactly. The
-default score is re-encoded: `score(s, E(s, D(s, z_hat)), g)`, costing one more
-backbone pass per actor step.
+Question: does [flow Q-learning](https://arxiv.org/abs/2502.02538) policy
+extraction (a multimodal BC flow plus a one-step actor distilled from it and
+guided by the critic) improve on the `zgen` deterministic actor, which
+regresses to the mean of multimodal data latents? Representation, decoder,
+critic and guidance are unchanged. Sources: the official
+[`agents/fql.py`](https://github.com/seohongpark/fql/blob/master/agents/fql.py),
+its goal-conditioned
+[`gcfql.py`](https://github.com/seohongpark/horizon-reduction/blob/master/agents/gcfql.py)
+and Q-chunking [`acfql.py`](https://github.com/ColinQiyangLi/qc/blob/main/agents/acfql.py).
 
-`bc_weight = 1`. With latent guidance (representation from 4k joint steps on
+| Choice | Decision | Source / rationale |
+| --- | --- | --- |
+| Flow loss | `mean \|v(s,g,x_t,t) - (y - x_0)\|^2`, `x_t = (1-t) x_0 + t y`, `x_0 ~ N(0,I)`, `t ~ U[0,1]` per sample, raw `t` concatenated | FQL `actor_loss`, `ActorVectorField` |
+| Teacher | `flow_steps = 10` Euler steps at `t = i/10`, then projected; no gradient | FQL `compute_flow_actions` (clips actions; latents use the encoder's LayerNorm instead) |
+| Actor | `mu(s, g, eps)`, no time input; the same `eps` for teacher and actor | FQL `actor_onestep_flow` |
+| Distillation | latent: after the LayerNorm projection (the raw scale is not executable); action: before clipping | FQL distills the unclipped actor output to the clipped teacher |
+| Q term | `-score / sg(mean\|score\|)` on the projected output, re-encoded guidance | FQL `normalize_q_loss` (always on in GCFQL; its README recommends it for new environments); also the CRL+AC actor's normalization, so `t` cancels |
+| `distill_weight` | 1; 3 for antsoccer | With normalized Q, FQL's README suggests tuning `alpha` in 0.03-10; GCFQL uses 3 in action units. In latent units (RMS 1 per dimension) 1 matched the measured deterministic-actor BC below. Unvalidated; sweep 0.3 / 1 / 3 / 10 |
+| Optimizers | separate flow and actor AdamW at `actor_learning_rate`, each clipped at `max_grad_norm` | FQL uses one Adam (lr 3e-4, no clip) over the summed loss; gradients are disjoint because the teacher is detached, so separate optimizers only keep one network's clip from scaling the other's step |
+| Networks | flow and actor each 512 x 4 (`actor_width x actor_depth`) in every task config, GELU, LayerNorm | FQL default `actor_hidden_dims = (512,)*4` (GCFQL: 1024 x 4); the flow models a distribution, not a mean, so the 256 x 3 `zgen` actor is not reused. FQL has no actor LayerNorm; kept for the zgen MLP. About 1.1M parameters per network |
+| Goals | `actor_goals` (uniform future) concatenated, as for the CRAFT actor | GCFQL concatenates goals; it samples 50% trajectory / 50% random actor goals |
+| Evaluation | one-step actor, `eps ~ N(0, I)`; `evaluation.policy=flow` evaluates the teacher | FQL `sample_actions` |
+
+Task configs train everything from scratch in one `joint` stage; the latent
+flow then chases moving targets `E(s, A)`. An `actor` stage on a frozen
+representation (`init.modules=[representation]`, also from a v6 `zgen` run)
+removes that confound.
+
+On `puzzle-3x3-noisy-v0`, FQL on the frozen representation of a zgen run
+(0.5 success with its deterministic actor) reached 0.02-0.06 over 200k actor
+steps (zgen-sized 256 x 3 networks, one seed). The flow was goal-blind
+(`flow/goal_sensitivity_val` 0.02) and reproduced the dataset's action noise
+(`actor/noise_sensitivity_val` 1.1, `action_mse_rel_val` 1.3), which the
+deterministic actor averages away; the actor still beat its teacher
+(`score_over_flow_val` +0.4).
+
+Read order: critic metrics; `flow/loss_*` and `flow/action_mse_rel_val` (the
+teacher imitates data); `actor/distill_*`; `actor/score_over_flow_val` and
+`actor/score_gain_val`; `actor/action_mse_rel_val`, `actor/cycle_mse_val`
+(leaving the data); `actor/noise_sensitivity_val` (near 0: deterministic);
+`balance/q_to_distill_val`; then success of the actor vs `evaluation.policy=flow`.
+
+### Evidence from the deterministic actor (`zgen`)
+
+These measurements selected guidance and the BC scale that `distill_weight`
+starts from. The actor was `z_hat = LayerNorm(MLP(s, g))` with loss
+`-score / sg(mean|score|) + bc_weight * mean((z_hat - sg(z))^2)`. Score omits
+`b` (no gradient) so normalization reflects similarity. The default score is
+re-encoded: `score(s, E(s, D(s, z_hat)), g)`, costing one more backbone pass
+per actor step.
+
+With latent guidance (representation from 4k joint steps on
 `cube-single-noisy-v0`, then 3k actor-only steps; dataset action variance 0.47):
 
 | bc_weight | latent MSE | action MSE | score gain | exploit gap | cycle MSE |
@@ -103,8 +147,7 @@ With re-encoded guidance (representation of the 1M cube run, 3k actor-only steps
 
 Re-encoding removes the latent exploit; BC at 10 then leaves no real gain, and
 at 0.1 decoded actions leave the data (MSE above the data variance), where the
-critic is itself out of distribution. `bc_weight = 1` is the default for all
-tasks. Success under these settings is not yet measured.
+critic is itself out of distribution. `bc_weight = 1` was the `zgen` default.
 
 ## Other settings
 
@@ -114,8 +157,8 @@ tasks. Success under these settings is not yet measured.
   navigation (OGBench convention for long navigation horizons); unvalidated here.
 - Size: batch 256, width/embedding 128, no critic ensemble. The reference uses
   batch 1024, 512-wide networks and a two-critic minimum.
-- Deterministic actor: in multimodal data it regresses to the mean latent. That
-  this mean decodes to useful actions is the hypothesis under test, not a given.
+- The `zgen` deterministic actor regresses to the mean latent in multimodal
+  data; the FQL policy above is the alternative under test.
 
 ## Critic horizon (puzzle)
 
@@ -147,15 +190,12 @@ All default off or to the earlier behaviour; none has a measured benefit yet.
 - Encoder capacity: the puzzle probe found `psi` represents lights exactly but
   not the GF(2) press parities that press distance is bilinear in; widen or
   deepen `goal_encoder`/`state_encoder`/`head` before removing the latent.
-- `actor_inputs`: on `cube-double-play-v0` the actor changed its actions by 6%
-  of data variance when goals were swapped (29% on cube-single); detached
+- `actor_inputs`: on `cube-double-play-v0` the `zgen` actor changed its actions
+  by 6% of data variance when goals were swapped (29% on cube-single); detached
   `psi(g)` makes the goal more salient. In `joint` these inputs drift with the
-  representation.
-- `bc_weighting: advantage`: on play data, uniform hindsight goals barely
-  inform the current action, so plain latent BC is goal-blind. Weighting by
-  `exp(beta * A)` imitates data chunks the critic prefers for that goal. The
-  `actor` baseline is per sample; `batch` compares samples with different goals
-  and so also up-weights easy (near) goals.
+  representation. On play data uniform hindsight goals barely inform the
+  current action, so the BC flow may also be goal-blind: watch
+  `flow/goal_sensitivity_val`.
 
 ## Locomotion configs
 
@@ -168,16 +208,16 @@ learning result yet.
 | --- | --- | --- |
 | `discount` | 0.99; 0.995 for `antmaze-giant` and all `humanoidmaze` | OGBench CRL commands (`impls/hyperparameters.sh`). Mean goal offset 100 / 200 steps |
 | `batch_size`, `learning_rate` | 1024, 3e-4 | OGBench CRL defaults |
-| Capacity | goal encoder 512x3, head 512x1, actor 512x3, embedding 256; state encoder 256x2, action encoder 256 | Reference CRL uses 512x3 MLPs and 512-d embeddings; widened from the manipulation configs for 29-69-D states. About 4.4M representation and 0.6M actor parameters |
+| Capacity | goal encoder 512x3, head 512x1, embedding 256; state encoder 256x2, action encoder 256; flow and actor 512x4 (FQL) | Reference CRL uses 512x3 MLPs and 512-d embeddings; widened from the manipulation configs for 29-69-D states. About 4.4M representation parameters |
 | `latent_dim` | 12 (ant, 8-D actions), 24 (humanoid, 21-D actions) | Same rule as manipulation (`Z - 2` free dimensions >= action dim + 1); unvalidated |
-| `bc_weight` | 1; 3 for antsoccer | OGBench CRL `alpha` is 0.1 for ant/humanoid navigate and for `cube-single-noisy` (where CRAFT measured 1), 0.3 for antsoccer: same ratio. Approximate, since OGBench BC is a log-likelihood over actions and CRAFT's is a latent MSE |
+| `distill_weight` | 1; 3 for antsoccer | The `zgen` `bc_weight`: OGBench CRL `alpha` is 0.1 for ant/humanoid navigate and for `cube-single-noisy` (where CRAFT measured 1), 0.3 for antsoccer: same ratio. Approximate, since OGBench BC is a log-likelihood over actions and the FQL term a distillation MSE in latent units. FQL's own per-task `alpha` (10 ant, 30 humanoid, unnormalized Q) is not transferable |
 | `execution_length` | 1 | Closed-loop control; the humanoid falls without feedback. The open-loop chunk is an evaluation ablation |
 | `chunk_length` | 5 | Unchanged from manipulation |
 
 If a run fails, read in this order before changing the method:
 `critic/auc_500_val` / `auc_1000_val` (horizon), `balance/crl_to_rec_val`,
 `actor/score_gain_val` and `actor/action_mse_rel_val` (guidance vs BC), then
-evaluation. Sweep, per task and with 3 seeds: `bc_weight` in {0.3, 1, 3},
+evaluation. Sweep, per task and with 3 seeds: `distill_weight` in {0.3, 1, 3},
 `execution_length` in {1, chunk_length}, `reconstruction_weight` in {0.25, 1};
 `discount` 0.995 for large mazes if long-range AUC is near 0.5.
 

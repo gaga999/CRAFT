@@ -10,7 +10,10 @@ import jax
 import numpy as np
 from flax import nnx, serialization
 
-FORMAT_VERSION = 6
+FORMAT_VERSION = 7
+# v6: zgen's deterministic actor. Its representation has the same structure,
+# so init.checkpoint may copy it (representation only; see experiments.py).
+REPRESENTATION_COMPATIBLE_VERSIONS = (6, FORMAT_VERSION)
 
 
 def _is_key(value):
@@ -51,12 +54,12 @@ def save_checkpoint(path, *, agent, run_state):
         Path(temporary).unlink(missing_ok=True)
 
 
-def read_checkpoint(path):
+def read_checkpoint(path, versions=(FORMAT_VERSION,)):
     raw = Path(path).read_bytes()
     payload = serialization.msgpack_restore(raw)
-    if not isinstance(payload, dict) or payload.get("format_version") != FORMAT_VERSION:
+    if not isinstance(payload, dict) or payload.get("format_version") not in versions:
         raise ValueError(
-            "Unsupported checkpoint format; expected v6 latent-actor agent (representation, actor and their optimizers). Start a new run for older checkpoints."
+            f"Unsupported checkpoint format; expected v{FORMAT_VERSION} FQL agent (representation, flow, actor and their optimizers). Start a new run for older checkpoints; a v6 representation can initialize one via init.modules=[representation]."
         )
     if not isinstance(payload.get("agent"), dict) or not isinstance(
         payload.get("run_state"), str

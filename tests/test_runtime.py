@@ -7,8 +7,9 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
+import jax
 import numpy as np
-from flax import nnx
+from flax import nnx, serialization
 from omegaconf import OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 from test_agent import (
@@ -66,10 +67,15 @@ class ConfigTests(unittest.TestCase):
             )
             self.assertEqual(stages, expected)
             self.assertIsNone(config["init"]["checkpoint"])
+            self.assertEqual(
+                config["init"]["modules"], ["representation", "flow", "actor"]
+            )
+            self.assertEqual(config["evaluation"]["policy"], "actor")
             agent = config["agent"]
             self.assertEqual(
                 (
-                    agent["bc_weight"],
+                    agent["distill_weight"],
+                    agent["flow_steps"],
                     agent["latent_noise"],
                     agent["guidance"],
                     agent["max_scale"],
@@ -81,6 +87,7 @@ class ConfigTests(unittest.TestCase):
                 ),
                 (
                     3.0 if path.stem == "antsoccer_arena_navigate" else 1.0,
+                    10,
                     0.2,
                     "reencoded",
                     30.0,
@@ -92,7 +99,7 @@ class ConfigTests(unittest.TestCase):
                 ),
             )
 
-    def test_actor_output_validation_and_legacy_default(self):
+    def test_actor_output_validation_and_default(self):
         config = load_config(
             "configs/experiment/smoke.yaml", ["agent.actor_output=action"]
         )
@@ -103,7 +110,7 @@ class ConfigTests(unittest.TestCase):
         ):
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):
                 load_config("configs/experiment/smoke.yaml", overrides)
-        # Configs written before the option existed load as the latent actor.
+        # Configs without the option use the latent policy.
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "old.yaml"
             text = Path("configs/experiment/smoke.yaml").read_text()
@@ -116,7 +123,12 @@ class ConfigTests(unittest.TestCase):
             "agent.alpha=10",
             "agent.kl_weight=0.1",
             "agent.latent_dim=2",
-            "agent.bc_weight=-1",
+            "agent.bc_weight=1",
+            "agent.distill_weight=-1",
+            "agent.distill_weight=nan",
+            "agent.flow_steps=0",
+            "agent.flow_steps=2.5",
+            "evaluation.policy=prior",
             "agent.latent_noise=-0.1",
             "agent.latent_noise=nan",
             "agent.guidance=direct",
@@ -126,13 +138,12 @@ class ConfigTests(unittest.TestCase):
             "agent.similarity=l2",
             "agent.actor_inputs=[goal]",
             "agent.actor_inputs=[goal_embedding,goal_embedding]",
-            "agent.bc_weighting=awr",
-            "agent.advantage_baseline=value",
-            "agent.advantage_max_weight=0.5",
+            "agent.bc_weighting=advantage",
             "train.stages=[{name: action, steps: 1}]",
             "init.modules=[]",
             "init.modules=[decoder]",
             "init.modules=[actor,actor]",
+            "init.modules=[prior]",
             "agent.action_encoder_width=1.5",
             "agent.goal_encoder_depth=true",
             "agent.reconstruction_weight=nan",
@@ -258,6 +269,17 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(before, snapshot(run))
             self.assertNotEqual(run, destination)
             self.assertTrue((destination / "metadata.json").is_file())
+            # The BC flow is evaluable from the same checkpoint.
+            flow_config = deepcopy(config)
+            flow_config["evaluation"]["policy"] = "flow"
+            with patch("craft.experiments.make_env", return_value=FakeEnv()):
+                flow_eval = run_experiment(
+                    flow_config, checkpoint=run / "checkpoint.msgpack", evaluate=True
+                )
+            self.assertEqual(
+                load_config(flow_eval / "config.yaml")["evaluation"]["policy"], "flow"
+            )
+            self.assertEqual(before, snapshot(run))
             with (
                 patch("craft.experiments.make_env", return_value=FakeEnv()),
                 self.assertRaisesRegex(ValueError, "outside"),
@@ -277,7 +299,7 @@ class RuntimeTests(unittest.TestCase):
             c = load_config(run / "config.yaml")
             before = snapshot(run)
             invalid = deepcopy(c)
-            invalid["agent"]["bc_weight"] = 3.0
+            invalid["agent"]["distill_weight"] = 3.0
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 run_experiment(invalid, checkpoint=run / "checkpoint.msgpack")
             changed = seeded_source()[0].data
@@ -289,31 +311,12 @@ class RuntimeTests(unittest.TestCase):
                 run_experiment(c, checkpoint=run / "checkpoint.msgpack")
             self.assertEqual(before, snapshot(run))
 
-    def test_action_output_lifecycle_and_legacy_checkpoints(self):
+    def test_action_output_lifecycle_and_v6_representation_init(self):
         with tempfile.TemporaryDirectory() as directory:
-            # Latent run whose checkpoint and config predate actor_output.
             latent = self.config(directory)
             run = run_experiment(latent, max_steps=2)
-            saved = read_checkpoint(run / "checkpoint.msgpack")
-            meta = json.loads(saved["run_state"])
-            del meta["config"]["agent"]["actor_output"]
             agent = seeded_agent(0, 6, 2, latent["agent"])
             restore_checkpoint(run / "checkpoint.msgpack", agent=agent)
-            save_checkpoint(run / "checkpoint.msgpack", agent=agent, run_state=meta)
-            (run / "config.yaml").write_text(
-                (run / "config.yaml")
-                .read_text()
-                .replace("  actor_output: latent\n", "")
-            )
-            before = snapshot(run)
-            resumed = run_experiment(
-                load_config(run / "config.yaml"), checkpoint=run / "checkpoint.msgpack"
-            )
-            self.assertEqual(
-                json.loads((resumed / "status.json").read_text())["step"], 3
-            )
-            for name, content in before.items():
-                self.assertEqual((run / name).read_bytes(), content, name)
             # Action-mode run of every stage, then resume/evaluate contracts.
             action = self.config(directory)
             action["output_dir"] = str(Path(directory) / "action")
@@ -325,9 +328,12 @@ class RuntimeTests(unittest.TestCase):
             )
             restored = seeded_agent(0, 6, 2, action["agent"])
             restore_checkpoint(child / "checkpoint.msgpack", agent=restored)
-            self.assertEqual(
-                restored.policy()(*[np.zeros(6, np.float32)] * 2).shape, (5, 2)
-            )
+            key = jax.random.key(0)
+            for kind in ("actor", "flow"):
+                self.assertEqual(
+                    restored.policy(kind)(*[np.zeros(6, np.float32)] * 2, key).shape,
+                    (5, 2),
+                )
             before = snapshot(child)
             with self.assertRaisesRegex(ValueError, "mismatch"):
                 run_experiment(
@@ -335,7 +341,7 @@ class RuntimeTests(unittest.TestCase):
                     checkpoint=child / "checkpoint.msgpack",
                 )
             self.assertEqual(before, snapshot(child))
-            # Representation transfers across modes; a latent actor does not.
+            # Representation transfers across modes; a latent flow/actor does not.
             c = self.config(directory)
             c["agent"]["actor_output"] = "action"
             c["init"]["checkpoint"] = str(run / "checkpoint.msgpack")
@@ -348,6 +354,44 @@ class RuntimeTests(unittest.TestCase):
             transferred = run_experiment(c)
             loaded = seeded_agent(0, 6, 2, c["agent"])
             restore_checkpoint(transferred / "checkpoint.msgpack", agent=loaded)
+            self.assertTrue(
+                equal(
+                    pure_state(loaded)["representation"],
+                    pure_state(agent)["representation"],
+                )
+            )
+            # A v6 (deterministic-actor) checkpoint initializes the
+            # representation only, and cannot be resumed.
+            saved = read_checkpoint(run / "checkpoint.msgpack")
+            v6 = Path(directory) / "v6.msgpack"
+            meta = json.loads(saved["run_state"])
+            for key in ("distill_weight", "flow_steps"):
+                del meta["config"]["agent"][key]
+            v6.write_bytes(
+                serialization.msgpack_serialize(
+                    {
+                        "format_version": 6,
+                        "agent": {
+                            "representation": saved["agent"]["representation"],
+                            "actor": {},
+                        },
+                        "run_state": json.dumps(meta),
+                    }
+                )
+            )
+            with self.assertRaisesRegex(ValueError, "expected v7"):
+                read_checkpoint(v6)
+            c = self.config(directory)
+            c["init"]["checkpoint"] = str(v6)
+            c["train"]["stages"] = [{"name": "actor", "steps": 1}]
+            c["output_dir"] = str(Path(directory) / "from_v6")
+            with self.assertRaisesRegex(ValueError, "v6"):
+                run_experiment(c)
+            self.assertEqual(list(Path(directory).glob("from_v6*")), [])
+            c["init"]["modules"] = ["representation"]
+            from_v6 = run_experiment(c)
+            loaded = seeded_agent(0, 6, 2, c["agent"])
+            restore_checkpoint(from_v6 / "checkpoint.msgpack", agent=loaded)
             self.assertTrue(
                 equal(
                     pure_state(loaded)["representation"],

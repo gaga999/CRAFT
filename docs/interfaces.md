@@ -10,25 +10,33 @@
   in (-1, 1) via tanh; `logits = temperature * phi.psi + b` with temperature
   `min(exp(log_scale), max_scale)` (cosine) or `1/sqrt(D)` (dot);
   `score(s, z, g)` is the logit without `b`.
-- Actor: `(s, g[, condition]) -> z_hat`, normalized like `z`; `condition` is the
-  detached `psi(g)` and/or `e_s(s)` named by `actor_inputs`. Guided by
-  `score(s, latent(s, decode(s, z_hat)), g)` (`guidance: reencoded`). Inference is
-  `decode(s, actor(s, g, condition))`; no dataset action or randomness is used.
-  With `actor_output: action` the actor returns `A_hat [B,H,A]` in (-1, 1) via
-  tanh, is guided by `score(s, latent(s, A_hat), g)`, regresses dataset chunks,
-  and inference is `actor(s, g, condition)`; the decoder is still trained but
-  never on the actor's path. Only the actor's last layer shape differs.
+- Policy (FQL): flow `v(s, g, x_t, t[, condition])` and one-step actor
+  `mu(s, g, eps[, condition])`, both `[B,H,D]` with `D = Z` (`actor_output:
+  latent`) or `A` (`action`); `condition` is the detached `psi(g)` and/or
+  `e_s(s)` named by `actor_inputs`. Executable outputs are projected:
+  parameter-free LayerNorm for latents, clip to [-1, 1] for actions; latents
+  are decoded. The teacher is the projected `flow_steps` Euler solution from
+  `eps`; the actor is distilled to it with the same `eps` (latent: after the
+  projection; action: before clipping, as FQL) and guided by
+  `score(s, latent(s, executed chunk), g)` (`guidance: reencoded`). Inference
+  draws `eps ~ N(0, I)` from the evaluation key and runs the actor
+  (`evaluation.policy: actor`) or the Euler flow (`flow`); no dataset action
+  is used. The decoder is trained in both modes but is on the policy path only
+  for latents.
 - Ownership: CRL updates encoder, state/goal encoders, head, `t`, `b`;
-  reconstruction updates encoder and decoder; actor loss updates only the actor.
+  reconstruction updates encoder and decoder; flow matching (target detached)
+  updates only the flow; the actor loss (teacher detached) only the actor.
   All gradients of one step use pre-update parameters; `joint` equals the
   separate stages' updates (up to XLA rounding).
 - Updates are pure functions of split NNX state, committed only if every
-  gradient, metric and input is finite. The only training randomness is the
-  latent noise (one sample per step, read by the head and the decoder), drawn
-  from the checkpointed `updates` stream only in
-  stages that train reconstruction; a rejected update rolls it back.
-- Checkpoint v6 holds both models, both (AdamW) optimizers, step and both RNG
-  streams; resume restores everything and rejects optimizer layouts from older
-  code. `init.checkpoint` copies selected module parameters only, so earlier v6
-  runs can still initialize new runs. Saved configs without `actor_output`
-  are read as `latent`; `actor` copies require equal `actor_output`.
+  gradient, metric and input is finite. Every update draws one key from the
+  checkpointed `updates` stream, split into the latent noise (one sample, read
+  by the head and the decoder; used only in stages that train the
+  representation), flow noise/time and actor noise, so `actor` and `joint`
+  stages draw identical policy noise; a rejected update rolls it back.
+- Checkpoint v7 holds the representation, flow and actor, their three (AdamW)
+  optimizers, step and both RNG streams; resume restores everything and
+  rejects other layouts. `init.checkpoint` copies selected module parameters
+  only (`representation`, `flow`, `actor`); `flow`/`actor` copies require equal
+  `actor_output` and `actor_inputs`. v6 checkpoints (deterministic actor) may
+  initialize `representation` only.

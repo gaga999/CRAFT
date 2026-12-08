@@ -180,5 +180,5 @@ class EngineTests(unittest.TestCase):
                     {"format_version": 2, "agent": {}, "run_state": "{}"}
                 )
             )
-            with self.assertRaisesRegex(ValueError, "expected v6"):
+            with self.assertRaisesRegex(ValueError, "expected v7"):
                 read_checkpoint(path)

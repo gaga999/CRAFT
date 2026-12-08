@@ -1,4 +1,4 @@
-"""Numerical, gradient-ownership and state contracts of the latent-actor agent."""
+"""Numerical, gradient-ownership and state contracts of the FQL agent."""
 
 import tempfile
 import unittest
@@ -11,13 +11,15 @@ import numpy as np
 from flax import nnx
 
 from craft.agents.craft import STAGES, CRAFTAgent
-from craft.config import load_config, upgrade_saved_config, validate_agent
+from craft.config import load_config, validate_agent
 from craft.data.offline import OfflineDataset, synthetic_dataset
 from craft.evaluators.rollout import evaluate_rollouts
-from craft.losses.actor import actor_loss, advantage_weights
+from craft.losses.actor import actor_loss, flow_matching_loss
 from craft.losses.contrastive import contrastive_loss, pairwise_auc
 from craft.losses.reconstruction import reconstruction_mse
+from craft.models.flow import project
 from craft.models.tokens import MixerBlock
+from craft.policies.chunk import actor_output, flow_output
 from craft.utils.checkpoint import (
     load_modules,
     pure_state,
@@ -161,8 +163,15 @@ VALIDATION_METRICS = {
         "decoder/rec_shuffled",
         "decoder/data_cycle_mse",
         "latent/batch_std",
+        "flow/loss",
+        "flow/score_gain",
+        "flow/action_mse_rel",
+        "flow/goal_sensitivity",
+        "actor/distill",
         "actor/score_data",
         "actor/score_gain",
+        "actor/score_over_flow",
+        "actor/noise_sensitivity",
         "actor/exploit_gap",
         "actor/exploit_gap_abs",
         "actor/score_direct",
@@ -172,7 +181,7 @@ VALIDATION_METRICS = {
         "actor/cycle_mse",
         "actor/goal_sensitivity",
         "balance/crl_to_rec",
-        "balance/q_to_bc",
+        "balance/q_to_distill",
     )
 }
 # Logged only for actor_output "latent" (they compare z_hat with latents).
@@ -193,10 +202,12 @@ TRAIN_METRICS = {
         "critic/loss",
         "critic/scale",
         "decoder/rec",
+        "flow/loss",
         "actor/q_loss",
-        "actor/bc",
+        "actor/distill",
         "actor/score_gain",
         "balance/grad_norm_representation",
+        "balance/grad_norm_flow",
         "balance/grad_norm_actor",
     )
 } | {"numerics/finite"}
@@ -204,6 +215,21 @@ TRAIN_METRICS = {
 
 def variant(config, **changes):
     return seeded_agent(0, 6, 2, {**config, **changes})
+
+
+def policy_noise(agent, batch_size=4, seed=0):
+    return jax.random.normal(jax.random.key(seed), (batch_size, *agent.actor.shape))
+
+
+def one_step(agent, states, goals, noise):
+    """Projected actor output, as executed and scored."""
+    raw = actor_output(
+        agent.representation, agent.actor, states, goals, noise, agent.actor_inputs
+    )
+    return project(agent.output_space, raw)
+
+
+POLICY_KEYS = ("flow", "flow_optimizer", "actor", "actor_optimizer")
 
 
 class AgentTests(unittest.TestCase):
@@ -229,18 +255,27 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(z.shape, (4, 5, self.c["latent_dim"]))
         np.testing.assert_allclose(z.mean(-1), 0, atol=1e-5)
         np.testing.assert_allclose(jnp.square(z).mean(-1), 1, atol=1e-3)
-        z_hat = self.a.actor(s, g)
+        key = jax.random.key(3)
+        noise = jax.random.normal(key, (4, *self.a.actor.shape))
+        z_hat = one_step(self.a, s, g, noise)
         np.testing.assert_allclose(jnp.square(z_hat).mean(-1), 1, atol=1e-3)
+        teacher = flow_output(rep, self.a.flow, s, g, noise, (), 10)
+        np.testing.assert_allclose(jnp.square(teacher).mean(-1), 1, atol=1e-3)
         for vector in (rep.phi(s, a), rep.goal(g)):
             np.testing.assert_allclose(jnp.linalg.norm(vector, axis=-1), 1, atol=1e-5)
-        policy = self.a.policy()
-        actions = policy(s, g, None)
-        self.assertEqual(actions.shape, (4, 5, 2))
-        self.assertTrue(np.isfinite(actions).all() and (np.abs(actions) <= 1).all())
-        self.assertEqual(policy(s[0], g[0]).shape, (5, 2))
-        np.testing.assert_allclose(
-            actions, rep.decode(s, self.a.actor(s, g)), rtol=1e-5, atol=1e-6
-        )
+        for kind, output in (("actor", z_hat), ("flow", teacher)):
+            policy = self.a.policy(kind)
+            actions = policy(s, g, key)
+            self.assertEqual(actions.shape, (4, 5, 2))
+            self.assertTrue(np.isfinite(actions).all() and (np.abs(actions) <= 1).all())
+            self.assertEqual(policy(s[0], g[0], key).shape, (5, 2))
+            np.testing.assert_allclose(
+                actions, rep.decode(s, output), rtol=1e-5, atol=1e-6
+            )
+            # Stochastic: the noise key changes the chunk.
+            self.assertFalse(np.allclose(actions, policy(s, g, jax.random.key(4))))
+        with self.assertRaises(ValueError):
+            self.a.policy("prior")
         self.assertFalse(np.allclose(rep.phi(s, a), rep.phi(s, a[:, ::-1].copy())))
 
     def test_score_matches_siglip_logit_without_bias(self):
@@ -297,8 +332,10 @@ class AgentTests(unittest.TestCase):
         z_data = rep.latent(s, a)
         before = pure_state(rep)
 
+        noise = policy_noise(self.a)
+
         def q_only(actor):
-            z = actor(s, actor_goals)
+            z = project("latent", actor(s, actor_goals, noise))
             return actor_loss(rep.score(s, z, actor_goals), z, z_data, 0.0)[0]
 
         rep.log_scale[...] = jnp.log(jnp.array(2.0))
@@ -322,7 +359,7 @@ class AgentTests(unittest.TestCase):
             states[stage] = pure_state(agent)
             self.assertEqual(int(agent.step[...]), 1)
         rep_keys = ("representation", "representation_optimizer")
-        actor_keys = ("actor", "actor_optimizer")
+        actor_keys = POLICY_KEYS
         for key in actor_keys:
             self.assertTrue(equal(before[key], states["representation"][key]))
             self.assertFalse(equal(before[key], states["actor"][key]))
@@ -333,7 +370,8 @@ class AgentTests(unittest.TestCase):
         for key in rep_keys:
             self.assertTrue(equal(states["joint"][key], states["representation"][key]))
         # The actor-stage program computes z without a representation backward
-        # pass; XLA fusion differs, so allow rounding-level differences.
+        # pass; XLA fusion differs, so allow rounding-level differences. Both
+        # stages draw the same flow and actor noise (one key per update).
         for key in actor_keys:
             for x, y in zip(
                 jax.tree.leaves(states["joint"][key]),
@@ -341,6 +379,57 @@ class AgentTests(unittest.TestCase):
             ):
                 np.testing.assert_allclose(x, y, rtol=1e-6, atol=1e-7)
         self.assertEqual(int(self.initial.rngs.updates.count[...]), 0)
+
+    def test_teacher_is_detached_and_flow_trains_only_on_flow_matching(self):
+        s, a, _, goals = self.inputs()
+        rep = self.a.representation
+        z = rep.latent(s, a)
+        key = jax.random.key(5)
+
+        def through_flow(flow):
+            return self.a.actor_terms(self.a.actor, flow, rep, s, goals, z, key)[0]
+
+        self.assertEqual(norm(nnx.grad(through_flow)(self.a.flow)), 0)
+        actor_grad = nnx.grad(
+            lambda m: self.a.actor_terms(m, self.a.flow, rep, s, goals, z, key)[0]
+        )(self.a.actor)
+        self.assertGreater(norm(actor_grad), 0)
+        # Flow matching: the documented linear path, velocity y - x_0, per-sample t.
+        noise_key, time_key = jax.random.split(key)
+        x0 = jax.random.normal(noise_key, z.shape)
+        t = jax.random.uniform(time_key, (4, 1))
+        x_t = (1 - t[:, :, None]) * x0 + t[:, :, None] * z
+        expected = jnp.square(self.a.flow(s, goals, x_t, t) - (z - x0)).mean()
+        np.testing.assert_allclose(
+            self.a.flow_terms(self.a.flow, rep, s, goals, z, key), expected, rtol=1e-6
+        )
+        flow_grad = nnx.grad(lambda m: self.a.flow_terms(m, rep, s, goals, z, key))(
+            self.a.flow
+        )
+        self.assertGreater(norm(flow_grad), 0)
+        with self.assertRaisesRegex(ValueError, "times"):
+            self.a.flow(s, goals, z)
+        with self.assertRaisesRegex(ValueError, "times"):
+            self.a.actor(s, goals, z, t)
+
+    def test_teacher_is_the_projected_euler_solution_with_shared_noise(self):
+        s, a, _, goals = self.inputs()
+        rep = self.a.representation
+        noise = policy_noise(self.a)
+        x = noise
+        for i in range(10):
+            x = x + self.a.flow(s, goals, x, jnp.full((4, 1), i / 10)) / 10
+        teacher = self.a.teacher(self.a.flow, rep, s, goals, noise)
+        np.testing.assert_allclose(teacher, project("latent", x), rtol=1e-5, atol=1e-5)
+        z = rep.latent(s, a)
+        key = jax.random.key(6)
+        _, info = self.a.actor_terms(self.a.actor, self.a.flow, rep, s, goals, z, key)
+        same = jax.random.normal(key, noise.shape)
+        expected = jnp.square(
+            one_step(self.a, s, goals, same)
+            - self.a.teacher(self.a.flow, rep, s, goals, same)
+        ).mean()
+        np.testing.assert_allclose(info["distill"], expected, rtol=1e-5)
 
     def test_latent_noise_stays_on_support_and_uses_update_rng_only(self):
         s, a, _, _ = self.inputs()
@@ -353,14 +442,15 @@ class AgentTests(unittest.TestCase):
         np.testing.assert_allclose(jnp.square(noisy).mean(-1), 1, atol=1e-3)
         self.a.latent_noise = 0.0
         np.testing.assert_array_equal(self.a.perturb(z, key), z)
-        # Decoder-input noise draws from the update stream only when
-        # reconstruction is trained, and a rejected update rolls it back.
+        # A rejected update rolls the update stream back.
         counts = {}
         for stage in ("representation", "actor", "joint"):
             agent = nnx.clone(self.initial)
             agent.update(self.b, stage=stage)
             counts[stage] = int(agent.rngs.updates.count[...])
-        self.assertEqual(counts, {"representation": 1, "actor": 0, "joint": 1})
+        # One update key per step in every stage, split into latent, flow and
+        # actor noise.
+        self.assertEqual(counts, {"representation": 1, "actor": 1, "joint": 1})
         agent = nnx.clone(self.initial)
         bad = {**self.b, "observations": np.full_like(self.b["observations"], np.nan)}
         agent.update(bad)
@@ -412,7 +502,8 @@ class AgentTests(unittest.TestCase):
     def test_reencoded_guidance_scores_the_executed_chunk(self):
         rep = self.a.representation
         s, _, _, goals = self.inputs()
-        z_hat = self.a.actor(s, goals)
+        noise = policy_noise(self.a)
+        z_hat = one_step(self.a, s, goals, noise)
         executed = rep.latent(s, rep.decode(s, z_hat))
         np.testing.assert_allclose(
             self.a.guided_score(rep, s, z_hat, goals),
@@ -424,7 +515,9 @@ class AgentTests(unittest.TestCase):
         for mode in ("reencoded", "latent"):
             self.a.guidance = mode
             grads[mode] = nnx.grad(
-                lambda m: self.a.guided_score(rep, s, m(s, goals), goals).mean()
+                lambda m: self.a.guided_score(
+                    rep, s, project("latent", m(s, goals, noise)), goals
+                ).mean()
             )(self.a.actor)
             self.assertGreater(norm(grads[mode]), 0)
         self.assertFalse(equal(grads["reencoded"], grads["latent"]))
@@ -517,17 +610,17 @@ class AgentTests(unittest.TestCase):
                     jax.tree.map(np.asarray, saved["representation"]),
                 )
             )
-            for key in ("actor", "representation_optimizer", "actor_optimizer", "step"):
+            for key in ("representation_optimizer", *POLICY_KEYS, "step"):
                 self.assertTrue(equal(state[key], pure_state(self.initial)[key]))
             # A shape mismatch in any requested module leaves the agent unchanged.
             wide = seeded_agent(0, 6, 2, {**self.c, "actor_width": 8})
             save_checkpoint(path, agent=wide, run_state={})
             before = pure_state(fresh)
-            with self.assertRaisesRegex(ValueError, "module 'actor'"):
+            with self.assertRaisesRegex(ValueError, "module 'flow'"):
                 load_modules(
                     read_checkpoint(path),
                     agent=fresh,
-                    modules=["representation", "actor"],
+                    modules=["representation", "flow"],
                 )
             self.assertTrue(equal(before, pure_state(fresh)))
 
@@ -584,42 +677,51 @@ class OptionTests(unittest.TestCase):
 
     def test_actor_inputs_are_detached_representation_features(self):
         agent = variant(self.c, actor_inputs=["goal_embedding", "state_embedding"])
-        expected = 2 * 6 + self.c["embedding_dim"] + self.c["state_encoder_width"]
+        expected = (
+            2 * 6
+            + self.c["embedding_dim"]
+            + self.c["state_encoder_width"]
+            + 5 * self.c["latent_dim"]
+        )
         self.assertEqual(agent.actor.network.layers[0].in_features, expected)
+        self.assertEqual(agent.flow.network.layers[0].in_features, expected + 1)
         before = pure_state(agent.representation)
         self.assertTrue(bool(agent.update(self.b, stage="actor")["numerics/finite"]))
         self.assertTrue(equal(before, pure_state(agent.representation)))
         s, g = self.b["observations"], self.b["value_goals"]
-        self.assertEqual(agent.policy()(s, g).shape, (4, 5, 2))
-        self.assertEqual(agent.policy()(s[0], g[0]).shape, (5, 2))
+        key = jax.random.key(0)
+        for kind in ("actor", "flow"):
+            self.assertEqual(agent.policy(kind)(s, g, key).shape, (4, 5, 2))
+            self.assertEqual(agent.policy(kind)(s[0], g[0], key).shape, (5, 2))
 
-    def test_advantage_weighted_bc(self):
-        data = jnp.array([2.0, 0.0, -2.0, 50.0])
-        weights, adv = advantage_weights(data, jnp.zeros(4), 1.0, 5.0)
-        np.testing.assert_allclose(adv, data / jnp.abs(data).mean(), rtol=1e-6)
-        np.testing.assert_allclose(weights, jnp.minimum(jnp.exp(adv), 5.0), rtol=1e-6)
-        z_hat = jnp.ones((4, 5, 4))
-        z = jnp.zeros((4, 5, 4))
-        plain = actor_loss(data, z_hat, z, 1.0)[1][1]
-        unit_weights = actor_loss(data, z_hat, z, 1.0, jnp.ones(4))[1][1]
-        np.testing.assert_allclose(plain, unit_weights)
-        for baseline in ("actor", "batch"):
-            agent = variant(
-                self.c,
-                bc_weighting="advantage",
-                advantage_baseline=baseline,
-                advantage_max_weight=3.0,
+    def test_distill_weight_scales_only_the_distillation_term(self):
+        score = jnp.array([2.0, 0.0, -2.0, 4.0])
+        y, teacher = jnp.ones((4, 5, 4)), jnp.zeros((4, 5, 4))
+        loss, (q_loss, distill) = actor_loss(score, y, teacher, 3.0)
+        np.testing.assert_allclose(q_loss, -1 / 2, rtol=1e-6)
+        np.testing.assert_allclose(distill, 1.0)
+        np.testing.assert_allclose(loss, q_loss + 3 * distill)
+        with self.assertRaisesRegex(ValueError, "shape"):
+            actor_loss(score, y, teacher[..., :2], 1.0)
+        with self.assertRaisesRegex(ValueError, "shape"):
+            flow_matching_loss(lambda x, t: x[..., :2], y, jax.random.key(0))
+        ratios = {}
+        for weight in (0.0, 1.0, 10.0):
+            agent = variant(self.c, distill_weight=weight)
+            ratios[weight] = float(
+                agent.validation_metrics(self.b, jax.random.key(0), {})[
+                    "balance/q_to_distill_val"
+                ]
             )
             metrics = agent.update(self.b, stage="actor")
             self.assertTrue(bool(metrics["numerics/finite"]))
-            self.assertLessEqual(float(metrics["actor/weight_mean_train"]), 3.0)
-            self.assertIn("actor/weight_clipped_train", metrics)
-            val = agent.validation_metrics(self.b, jax.random.key(0), {})
-            self.assertIn("actor/weight_mean_val", val)
+        # Zero weight: no distillation gradient (ratio = |grad q| / 1e-8).
+        self.assertGreater(ratios[0.0], 1e6)
+        np.testing.assert_allclose(ratios[1.0] / ratios[10.0], 10, rtol=1e-4)
 
 
 class ActorOutputTests(unittest.TestCase):
-    """actor_output latent vs action: only the actor's output space differs."""
+    """actor_output latent vs action: only the policy's output space differs."""
 
     @classmethod
     def setUpClass(cls):
@@ -639,65 +741,86 @@ class ActorOutputTests(unittest.TestCase):
 
     def test_output_shapes_and_inference_paths(self):
         s, a, g = self.inputs()
-        self.assertEqual(self.latent.actor(s, g).shape, (4, 5, self.c["latent_dim"]))
-        chunk = self.action.actor(s, g)
-        self.assertEqual(chunk.shape, a.shape)
-        self.assertTrue((np.abs(chunk) < 1).all())
-        pre = self.action.actor.network(jnp.concatenate([s, g], -1))
-        np.testing.assert_allclose(chunk, jnp.tanh(pre.reshape(4, 5, 2)), atol=1e-6)
-        policies = {m: agent.policy() for m, agent in self.agents.items()}
-        np.testing.assert_allclose(policies["action"](s, g), chunk, atol=1e-6)
-        self.assertEqual(policies["action"](s[0], g[0]).shape, (5, 2))
+        self.assertEqual(self.latent.actor.shape, (5, self.c["latent_dim"]))
+        self.assertEqual(self.action.actor.shape, a.shape[1:])
+        key = jax.random.key(1)
+        noise = jax.random.normal(key, a.shape)
+        # Action outputs are clipped (FQL), not squashed.
+        self.action.actor.network.layers[-1].bias[...] += 3.0
+        raw = self.action.actor(s, g, noise)
+        self.assertTrue((np.abs(raw) > 1).any())
+        chunk = one_step(self.action, s, g, noise)
+        np.testing.assert_array_equal(chunk, jnp.clip(raw, -1, 1))
+        np.testing.assert_allclose(self.action.policy()(s, g, key), chunk, atol=1e-6)
+        self.assertEqual(self.action.policy("flow")(s[0], g[0], key).shape, (5, 2))
         # The decoder is on the latent inference path only.
         for mode, agent in (("latent", self.latent), ("action", self.action)):
-            before = agent.policy()(s, g)
-            agent.representation.decoder.output.bias[...] += 0.5
-            after = agent.policy()(s, g)
-            self.assertEqual(np.allclose(before, after), mode == "action", mode)
-        # Both modes run through the task evaluator unchanged.
-        for mode, policy in policies.items():
-            metrics = evaluate_rollouts(
-                policy,
-                FakeEnv(),
-                engine=make_random_engines(0)[1],
-                episodes=1,
-                execution_length=2,
-            )
-            self.assertTrue(all(np.isfinite(v) for v in metrics.values()), mode)
+            for kind in ("actor", "flow"):
+                before = agent.policy(kind)(s, g, key)
+                agent.representation.decoder.output.bias[...] += 0.5
+                after = agent.policy(kind)(s, g, key)
+                self.assertEqual(
+                    np.allclose(before, after), mode == "action", (mode, kind)
+                )
+        # Both modes and both policies run through the task evaluator.
+        for mode, agent in (("latent", self.latent), ("action", self.action)):
+            for kind in ("actor", "flow"):
+                metrics = evaluate_rollouts(
+                    agent.policy(kind),
+                    FakeEnv(),
+                    engine=make_random_engines(0)[1],
+                    episodes=1,
+                    execution_length=2,
+                )
+                self.assertTrue(all(np.isfinite(v) for v in metrics.values()), mode)
 
-    def test_initialization_differs_only_in_the_actor_output_layer(self):
+    def test_initialization_differs_only_in_policy_networks(self):
         latent, action = pure_state(self.latent), pure_state(self.action)
         for key in ("representation", "representation_optimizer", "rngs", "step"):
             self.assertTrue(equal(latent[key], action[key]), key)
-        layers = (latent["actor"]["network"], action["actor"]["network"])
-        self.assertTrue(equal(layers[0]["norms"], layers[1]["norms"]))
-        last = len(layers[0]["layers"]) - 1
-        for i in range(last):
-            self.assertTrue(equal(layers[0]["layers"][i], layers[1]["layers"][i]))
-        self.assertEqual(layers[0]["layers"][last]["kernel"].shape, (32, 5 * 4))
-        self.assertEqual(layers[1]["layers"][last]["kernel"].shape, (32, 5 * 2))
+        for name, extra in (("flow", 1), ("actor", 0)):
+            # The flattened input x and the output both have width H * D.
+            for state, width in ((latent, 4), (action, 2)):
+                layers = state[name]["network"]["layers"]
+                self.assertEqual(
+                    layers[0]["kernel"].shape, (2 * 6 + 5 * width + extra, 32)
+                )
+                self.assertEqual(layers[max(layers)]["kernel"].shape, (32, 5 * width))
 
-    def test_guidance_and_bc_use_the_matching_space(self):
+    def test_flow_target_distillation_and_guidance_use_the_matching_space(self):
         s, a, g = self.inputs()
         rep = self.action.representation
         z = rep.latent(s, a)
-        chunk = self.action.actor(s, g)
+        key = jax.random.key(2)
+        np.testing.assert_array_equal(self.action.flow_target(z, a), a)
+        np.testing.assert_array_equal(self.latent.flow_target(z, a), z)
+        noise = jax.random.normal(key, a.shape)
+        chunk = one_step(self.action, s, g, noise)
         np.testing.assert_allclose(
             self.action.guided_score(rep, s, chunk, g),
             rep.score(s, rep.latent(s, chunk), g),
             rtol=1e-6,
         )
-        _, info = self.action.actor_terms(self.action.actor, rep, s, g, z, a)
-        np.testing.assert_allclose(info["bc"], jnp.square(chunk - a).mean(), rtol=1e-6)
-        z_hat = self.latent.actor(s, g)
-        _, info = self.latent.actor_terms(self.latent.actor, rep, s, g, z, a)
-        np.testing.assert_allclose(info["bc"], jnp.square(z_hat - z).mean(), rtol=1e-6)
-        # The shared loss accepts either space but never mixes them.
-        with self.assertRaisesRegex(ValueError, "shape"):
-            actor_loss(info["q_loss"], z_hat, a, 1.0)
+        # Action teacher: clipped Euler solution; student: unclipped (FQL).
+        self.action.flow.network.layers[-1].bias[...] += 3.0
+        self.action.actor.network.layers[-1].bias[...] += 3.0
+        teacher = self.action.teacher(self.action.flow, rep, s, g, noise)
+        self.assertLessEqual(float(jnp.abs(teacher).max()), 1.0)
+        raw = self.action.actor(s, g, noise)
+        _, info = self.action.actor_terms(
+            self.action.actor, self.action.flow, rep, s, g, z, key
+        )
+        np.testing.assert_allclose(
+            info["distill"], jnp.square(raw - teacher).mean(), rtol=1e-5
+        )
+        self.assertGreater(
+            float(info["distill"]),
+            float(jnp.square(jnp.clip(raw, -1, 1) - teacher).mean()),
+        )
 
     def test_action_gradients_pass_the_encoder_but_not_the_decoder(self):
         s, a, g = self.inputs()
+        key = jax.random.key(3)
 
         def grad(agent, name, wrt):
             """Gradient of one actor-loss term w.r.t. the actor or representation."""
@@ -705,13 +828,15 @@ class ActorOutputTests(unittest.TestCase):
             def term(model):
                 rep = model if wrt == "representation" else agent.representation
                 actor = model if wrt == "actor" else agent.actor
-                _, info = agent.actor_terms(actor, rep, s, g, rep.latent(s, a), a)
-                return info["q_loss"] if name == "q" else info["bc"]
+                _, info = agent.actor_terms(
+                    actor, agent.flow, rep, s, g, rep.latent(s, a), key
+                )
+                return info["q_loss"] if name == "q" else info["distill"]
 
             return nnx.grad(term)(getattr(agent, wrt))
 
         before = pure_state(self.action.representation)
-        for name in ("q", "bc"):
+        for name in ("q", "distill"):
             self.assertGreater(norm(grad(self.action, name, "actor")), 0, name)
         q_rep = {
             "latent": grad(self.latent, "q", "representation"),
@@ -725,7 +850,6 @@ class ActorOutputTests(unittest.TestCase):
 
     def test_optimizer_ownership_and_identical_representation_training(self):
         rep_keys = ("representation", "representation_optimizer")
-        actor_keys = ("actor", "actor_optimizer")
         before = pure_state(self.action)
         for stage in STAGES:
             agent = nnx.clone(self.action)
@@ -735,14 +859,14 @@ class ActorOutputTests(unittest.TestCase):
                 self.assertEqual(
                     equal(before[key], after[key]), stage == "actor", (stage, key)
                 )
-            for key in actor_keys:
+            for key in POLICY_KEYS:
                 self.assertEqual(
                     equal(before[key], after[key]),
                     stage == "representation",
                     (stage, key),
                 )
-        # Representation updates never read the actor: from the same seed and
-        # batches, both modes train the representation and draw latent noise
+        # Representation updates never read the policy: from the same seed and
+        # batches, both modes train the representation and draw update keys
         # identically (up to rounding between the two XLA programs).
         states = {}
         for mode, agent in (("latent", self.latent), ("action", self.action)):
@@ -756,17 +880,13 @@ class ActorOutputTests(unittest.TestCase):
             ):
                 np.testing.assert_allclose(x, y, rtol=1e-6, atol=1e-7, err_msg=key)
 
-    def test_metrics_and_advantage_weighting_in_action_mode(self):
+    def test_metrics_in_action_mode(self):
         before = pure_state(self.action)
         val = self.action.validation_metrics(self.b, jax.random.key(0), {})
         self.assertEqual(set(val), VALIDATION_METRICS - LATENT_ONLY_METRICS)
         self.assertTrue(all(np.isfinite(v) for v in val.values()))
         self.assertTrue(equal(before, pure_state(self.action)))
         self.assertEqual(set(nnx.clone(self.action).update(self.b)), TRAIN_METRICS)
-        weighted = variant(self.c, actor_output="action", bc_weighting="advantage")
-        metrics = weighted.update(self.b, stage="actor")
-        self.assertTrue(bool(metrics["numerics/finite"]))
-        self.assertIn("actor/weight_mean_train", metrics)
 
     def test_checkpoints_restore_within_mode_and_share_representation(self):
         self.action.update(self.b)
@@ -842,7 +962,9 @@ class ContrastiveLossTests(unittest.TestCase):
             "infonce": 0.0,
         }
         for kind, target_bias in expected_bias.items():
-            agent = variant(cfg, contrastive_loss=kind, contrastive_symmetric=(kind == "infonce"))
+            agent = variant(
+                cfg, contrastive_loss=kind, contrastive_symmetric=(kind == "infonce")
+            )
             np.testing.assert_allclose(
                 float(agent.representation.bias[...]), target_bias, atol=1e-6
             )
@@ -858,13 +980,3 @@ class ContrastiveLossTests(unittest.TestCase):
             validate_agent({**full_cfg["agent"], "contrastive_loss": "softmax"})
         with self.assertRaises(ValueError):
             validate_agent({**full_cfg["agent"], "contrastive_symmetric": 1})
-        old_agent = {
-            k: v
-            for k, v in full_cfg["agent"].items()
-            if k not in ("contrastive_loss", "contrastive_symmetric")
-        }
-        upgraded = upgrade_saved_config({**full_cfg, "agent": old_agent})
-        self.assertEqual(upgraded["agent"]["contrastive_loss"], "binary_nce")
-        self.assertIs(upgraded["agent"]["contrastive_symmetric"], False)
-        validate_agent(upgraded["agent"])
-
