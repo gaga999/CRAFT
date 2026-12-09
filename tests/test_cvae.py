@@ -47,6 +47,7 @@ VALIDATION_METRICS = {
         "latent/active_fraction",
         "latent/mu_rms",
         "latent/posterior_std",
+        "prior/kl",
         "prior/score_gain",
         "prior/action_mse_rel",
         "prior/goal_sensitivity",
@@ -138,6 +139,26 @@ class CVAEAgentTests(unittest.TestCase):
         self.a.representation.head.layers[0].kernel[...] *= 3.0
         self.a.representation.log_scale[...] += 1.0
         self.assertTrue(equal(reference, prior_grad(self.a)))
+
+    def test_posterior_kl_targets_the_standard_normal_not_the_prior(self):
+        """The prior never moves the encoder: N(0, I) is the posterior's target."""
+        key = jax.random.key(0)
+
+        def rep_grad(agent):
+            return nnx.grad(
+                lambda m: agent.representation_objective(m, self.b, key)[0]
+            )(agent.representation)
+
+        reference = rep_grad(self.a)
+        self.a.prior.network.layers[-1].kernel[...] += 1.0
+        self.assertTrue(equal(reference, rep_grad(self.a)))
+        s, a = self.b["observations"], self.b["action_chunks"]
+        q = self.a.representation.posterior(s, a)
+        terms, _ = self.a.representation_terms(self.a.representation, self.b, key)
+        standard = (jnp.zeros_like(q[0]), jnp.zeros_like(q[1]))
+        np.testing.assert_allclose(
+            terms["kl"], gaussian_kl(q, standard).mean(), rtol=1e-6
+        )
 
     def test_actor_copies_prior_once_before_its_first_update(self):
         agent = nnx.clone(self.initial)

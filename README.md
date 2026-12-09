@@ -172,8 +172,8 @@ action units for the other.
 goal-conditioned CVAE on the same CRL representation, with a BC prior and a
 separately guided actor (SPiRL-style). On this branch every shipped config
 uses it; representation, data and schedule settings equal the task's CRAFT
-config, and the CVAE keys (`kl_weight`, `target_kl`, ...) are the same for all
-tasks.
+config, and the CVAE keys (`target_kl`, ...) are the same for all tasks except
+`kl_weight` ([method](docs/method.md#cvae-baseline)).
 
 ```text
 posterior q(z|s,A): CRL backbone -> (mu_q, log std_q) per token   (never sees g)
@@ -182,7 +182,7 @@ decoder:  D(s, z),  z ~ q
 prior p(z|s,g):  BC policy, trained only by KL(sg q || p)
 actor pi(z|s,g): -score(s, mu_q(s, D(s, z~pi)), g) / sg(mean|score|) + sg(alpha) KL(pi || sg p)
 alpha:           dual update toward target_kl;   inference: D(s, mean of pi)
-representation:  CRL + reconstruction_weight * rec + kl_weight * KL(q || sg p)
+representation:  CRL + reconstruction_weight * rec + kl_weight * KL(q || N(0, I))
 ```
 
 ```bash
@@ -238,14 +238,15 @@ actor and balance rows:
 | --- | --- | --- | --- |
 | decoder | `rec_train` (sampled z) / `rec_val` (mean) | Reconstruction | high |
 | | `rec_to_shuffled_val` | rec / rec with batch-shuffled latents | near 1: decoder ignores `z` |
-| latent | `kl_train`, `kl_val` | KL(q &#124;&#124; p) per dimension | near 0: posterior collapse; growing: prior cannot follow |
+| latent | `kl_train`, `kl_val` | KL(q &#124;&#124; N(0, I)) per dimension: the rate | near 0: posterior collapse; several nats: deterministic AE |
 | | `active_fraction_val` | Share of dimensions whose spread across samples exceeds the posterior noise | low: collapse |
-| | `mu_rms_val`, `posterior_std_val` | Latent scale (fixed only by the KL) and noise | scale drifting; std at its floor (deterministic AE) |
-| prior | `score_gain_val`, `action_mse_rel_val`, `goal_sensitivity_val` | BC policy (decoded mean) vs data: critic gain, distance / data variance, action change when goals swap | goal sensitivity near 0: goal-blind BC |
+| | `mu_rms_val`, `posterior_std_val` | Latent scale and posterior noise | std far below the spread of `mu`: deterministic AE, holes between codes |
+| prior | `kl_train`, `kl_val` | KL(q &#124;&#124; p) per dimension: BC fit (val: generalization) | high: the prior cannot predict the codes |
+| | `score_gain_val`, `action_mse_rel_val`, `goal_sensitivity_val` | BC policy (decoded mean) vs data: critic gain, distance / data variance, action change when goals swap | goal sensitivity near 0: goal-blind BC |
 | actor | `q_loss_train`, `kl_train`, `alpha_train` | Guidance term; KL(pi &#124;&#124; p) per dimension vs `target_kl`; dual variable | KL far from target with alpha at an extreme |
 | | `score_gain_train`, `score_gain_val` | Actor vs data under the critic | not above `prior/score_gain_val`: guidance gives nothing |
 | | `action_mse_rel_val`, `goal_sensitivity_val` | As for the prior | action MSE > 1: off the data |
-| | `cycle_mse_rel_val` | Re-encoding error of the actor mean / latent variance | large: decoder input unlike training |
+| | `cycle_mse_rel_val` | Re-encoding error of the actor mean / spread of `mu`, over active dimensions | large: decoder input unlike training |
 | | `sample_score_drop_val` | Score of the mean minus a sampled latent | large: success relies on the mode |
 | | `std_ratio_val` | std of pi / std of the prior | near 0: actor collapsed to a point |
 | balance | `grad_norm_{representation,prior,actor}_train` | Pre-clip gradient norms | spikes or clipping |

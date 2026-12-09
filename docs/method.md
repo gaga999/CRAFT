@@ -192,10 +192,10 @@ the critic and guidance are CRAFT's.
 | Choice | Decision | Source / rationale |
 | --- | --- | --- |
 | Goal path | `q(z\|s,A)` and `D(s,z)` never read `g`; the critic head reads `mu_q` | `phi` is the posterior's function; any goal input would let CRL solve itself by copying `g`. A goal-free decoder cannot bypass `z` |
-| Posterior KL target | learned `p(z\|s,g)` (Sohn et al. CVAE), gradient into the shared encoder | Agreed design. **SPiRL differs**: its posterior KL targets N(0, I) and its prior is fit to detached posteriors, so the prior never moves the encoder and N(0, I) fixes the latent scale. Here the scale is fixed only by the KL and weight decay; watch `latent/mu_rms_val` |
+| Posterior KL target | N(0, I); the prior is fit to detached posteriors and never moves the encoder | SPiRL. Replaced KL(q \|\| learned p) with gradient into the encoder: with nothing fixing the scale, unused dimensions of q and p drifted together to the log-std bound (std 7.4), and the prior chased the codes instead of the codes being regularized |
 | Prior objective | analytic KL(sg q \|\| p) | SPiRL default is the NLL of a detached posterior sample (same expectation up to a constant, higher variance) |
 | Critic input | `mu_q`, not a sample | With a sample, CRL would push `std_q` to 0 against the KL. The guided score re-encodes the executed chunk, which also yields `mu_q` |
-| `kl_weight` | 1e-3 per dimension, means over batch and dimensions | SPiRL kitchen: 5e-4 with a unit-variance Gaussian NLL reconstruction (= 0.5 MSE), same reductions. Unvalidated here, where CRL also loads the encoder |
+| `kl_weight` | 0.1 locomotion/navigation, 0.01 manipulation (cube, puzzle); per dimension, means over batch and dimensions | Sweep at 200k steps (success, 3 seeds): puzzle 0.01 = 0.74/0.56/0.60 vs 0.1 = 0.30/0.18/0.42; antmaze-large 0.1 = 0.44/0.30/0.52 vs 0.01 = 0.20/0.04/0.02; 0.001 (SPiRL's scale) fails on both (0.10, 0.08): the posterior becomes a deterministic code with one active dimension per action dimension. One seed: antsoccer 0.1 > 0.01 (0.08 vs 0 at 100k); cube_single indifferent. Humanoidmaze, pointmaze, cube_double untested |
 | Actor regularizer | KL(pi \|\| sg p), analytic | SPiRL's policy divergence (`dist.kl_divergence(prior_dist)`, prior detached); SPiRL samples it (10 draws), analytic is exact for diagonal Gaussians. Mode-seeking: the actor may pick one prior mode |
 | `target_kl`, alpha | 0.5 per dimension; alpha loss `alpha * sg(target - KL)`, log-parameterized, lr 3e-4, initial 1 | SPiRL kitchen: 5 nats summed over 10 latent dimensions; alpha loss and lr from SPiRL. Initial alpha unvalidated |
 | Score term | `-score / sg(mean\|score\|)`, one reparameterized sample | Same normalization as CRAFT; SPiRL uses a Q-function with SAC |
@@ -203,12 +203,14 @@ the critic and guidance are CRAFT's.
 | `log_std` bounds | smooth (-10, 2), heads initialized near N(0, I) | SPiRL clamps to [-10, 2]. A random-init log-std head put some dimensions near std e^-5 and made the initial KL ~1e4 |
 | Evaluation | decoded mean of pi; `evaluation.latent=sample` and `evaluation.policy=prior` as standalone evaluations | The decoder is nonlinear, so the mean policy differs from the optimized expectation; `sample_score_drop_val` measures the gap |
 
-All shipped configs use these CVAE settings unchanged across tasks. CRAFT's
-per-task `bc_weight` (3 for antsoccer) has no counterpart; the analogous knob
-is `target_kl`, not yet tuned per task.
+Shipped configs share every CVAE setting except `kl_weight`. CRAFT's per-task
+`bc_weight` (3 for antsoccer) has no counterpart; the analogous knob is
+`target_kl`, not yet tuned. `target_kl` averages over all H*Z dimensions,
+including inactive ones, so raising `kl_weight` (fewer active dimensions)
+widens the actor's budget per active dimension.
 
 Read order for a failed run: `critic/auc_<k>_val`; `latent/active_fraction_val`,
-`decoder/rec_to_shuffled_val` (collapse); `latent/mu_rms_val`; `actor/kl_train`
+`decoder/rec_to_shuffled_val` (collapse); `latent/kl_val` with `latent/posterior_std_val` (rate); `prior/kl_val`; `actor/kl_train`
 vs `target_kl` with `actor/alpha_train`; `actor/score_gain_val` vs
 `prior/score_gain_val` (guidance gain); `actor/action_mse_rel_val`,
 `actor/cycle_mse_rel_val` (leaving the data); then success of actor vs prior.

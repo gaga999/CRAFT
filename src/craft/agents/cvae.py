@@ -9,7 +9,9 @@ Model (all latents [B,H,Z], one Gaussian per action token):
 
 Gradient ownership (all gradients of one step use pre-update parameters):
 - representation (AdamW, kernels decayed): CRL on phi(mu_q) +
-  reconstruction_weight * MSE(D(s, z ~ q), A) + kl_weight * KL(q || sg p).
+  reconstruction_weight * MSE(D(s, z ~ q), A) + kl_weight * KL(q || N(0, I)).
+  As in SPiRL, the fixed N(0, I) sets the latent scale and bottleneck; the
+  learned prior never moves the encoder.
 - prior: KL(sg q || p). No critic signal ever reaches the prior.
 - actor: -score(s, mu_q(s, D(s, z ~ pi)), g) / sg(mean|score|)
   + sg(alpha) * KL(pi || sg p).
@@ -18,8 +20,8 @@ Gradient ownership (all gradients of one step use pre-update parameters):
 KLs are analytic, averaged over the H*Z latent dimensions and the batch, so
 `kl_weight` and `target_kl` are per dimension. The posterior and the actor
 draw their reparameterization noise from the checkpointed `updates` stream.
-Goals: value (geometric) goals for CRL; actor (uniform) goals for the prior,
-the posterior's KL target and the actor. Stages: representation (with the
+Goals: value (geometric) goals for CRL; actor (uniform) goals for the prior
+and the actor. Stages: representation (with the
 prior) | actor | joint. With `actor_init: prior` the actor copies the prior's
 weights once, before its first update.
 """
@@ -56,6 +58,11 @@ class LogAlpha(nnx.Module):
 def mean_kl(q, p):
     """Per-sample KL averaged over the H*Z latent dimensions -> [B]."""
     return gaussian_kl(q, p).mean((1, 2))
+
+
+def standard_kl(q):
+    """`mean_kl(q, N(0, I))` -> [B]."""
+    return mean_kl(q, (jnp.zeros_like(q[0]), jnp.zeros_like(q[1])))
 
 
 class CVAEAgent(FiniteUpdates, nnx.Module):
@@ -118,8 +125,8 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
     def condition(self, states, goals):
         return actor_condition(self.representation, states, goals, self.policy_inputs)
 
-    def representation_terms(self, rep, batch, key, prior):
-        """Unweighted CRL, reconstruction and posterior KL; `prior` is detached."""
+    def representation_terms(self, rep, batch, key):
+        """Unweighted CRL, reconstruction and KL(q || N(0, I))."""
         s, a = batch["observations"], batch["action_chunks"]
         q = rep.posterior(s, a)
         phi = rep.embed(q[0], rep.state_features(s))
@@ -129,11 +136,11 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             symmetric=self.contrastive_symmetric,
         )
         rec = reconstruction_mse(rep.decode(s, sample(q, key)), a)
-        kl = mean_kl(q, prior).mean()
+        kl = standard_kl(q).mean()
         return {"crl": crl, "rec": rec, "kl": kl}, q
 
-    def representation_objective(self, rep, batch, key, prior):
-        terms, q = self.representation_terms(rep, batch, key, prior)
+    def representation_objective(self, rep, batch, key):
+        terms, q = self.representation_terms(rep, batch, key)
         loss = (
             terms["crl"]
             + self.reconstruction_weight * terms["rec"]
@@ -170,11 +177,11 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         if stage != "actor":
             key = self.rngs.updates()
             (_, (terms, q)), grads["representation"] = nnx.value_and_grad(
-                lambda m: self.representation_objective(m, batch, key, prior),
+                lambda m: self.representation_objective(m, batch, key),
                 has_aux=True,
             )(rep)
             q = sg(q)
-            grads["prior"] = nnx.grad(
+            prior_kl, grads["prior"] = nnx.value_and_grad(
                 lambda m: mean_kl(q, m(s, goals, condition)).mean()
             )(self.prior)
             metrics.update(
@@ -182,6 +189,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                     "critic/loss_train": terms["crl"],
                     "decoder/rec_train": terms["rec"],
                     "latent/kl_train": terms["kl"],
+                    "prior/kl_train": prior_kl,
                     "balance/grad_norm_representation_train": optax.tree.norm(
                         grads["representation"]
                     ),
@@ -323,12 +331,15 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         _, prior_info = policy_metrics(self.prior, prior)
         actor_actions, actor_info = policy_metrics(self.actor, pi)
         cycle = rep.latent(s, actor_actions)
+        # Dimensions whose spread across samples exceeds the posterior noise:
+        # they carry information about (s, A). Scale-free.
+        active = latent_variance > jnp.exp(2 * q[1]).mean(0)
         sampled_score = self.guided_score(s, sample(pi, sample_key), goals)
 
         # Gradient balance of the training terms (pre-clip, as weighted).
         def rep_grad(term, weight):
             def f(model):
-                terms, _ = self.representation_terms(model, batch, rec_key, sg(prior))
+                terms, _ = self.representation_terms(model, batch, rec_key)
                 return weight * terms[term]
 
             grad = nnx.grad(f)(rep)
@@ -356,16 +367,17 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             "decoder/rec": rec,
             "decoder/rec_to_shuffled": rec
             / (reconstruction_mse(rep.decode(s, roll(mu)), a) + 1e-8),
-            "latent/kl": mean_kl(q, prior).mean(),
-            # Dimensions whose spread across samples exceeds the posterior
-            # noise: they carry information about (s, A). Scale-free.
-            "latent/active_fraction": (
-                latent_variance > jnp.exp(2 * q[1]).mean(0)
-            ).mean(),
+            "latent/kl": standard_kl(q).mean(),
+            "latent/active_fraction": active.mean(),
             "latent/mu_rms": jnp.sqrt(jnp.square(mu).mean()),
             "latent/posterior_std": jnp.exp(q[1]).mean(),
-            "actor/cycle_mse_rel": reconstruction_mse(cycle, pi[0])
-            / (latent_variance.mean() + 1e-8),
+            "prior/kl": mean_kl(q, prior).mean(),
+            # Over active dimensions only: the decoder ignores inactive ones,
+            # whose near-zero spread would otherwise inflate the ratio.
+            "actor/cycle_mse_rel": (
+                jnp.square(cycle - pi[0]).mean(0) * active
+            ).sum()
+            / ((latent_variance * active).sum() + 1e-8),
             "actor/sample_score_drop": (
                 self.guided_score(s, pi[0], goals) - sampled_score
             ).mean(),

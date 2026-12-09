@@ -43,8 +43,8 @@
   named by `policy_inputs`. Policy: `decode(s, mu)` (`evaluation.latent:
   mean`) or `decode(s, mu + std * eps)` with the evaluation key (`sample`);
   `evaluation.policy` selects actor or prior.
-- Ownership: representation optimizer: CRL + rec + KL(q || sg p); prior: KL(sg q
-  || p); actor: guidance + sg(alpha) KL(pi || sg p); alpha: dual. `representation`
+- Ownership: representation optimizer: CRL + rec + KL(q || N(0, I)); prior:
+  KL(sg q || p), never reaching the encoder; actor: guidance + sg(alpha) KL(pi || sg p); alpha: dual. `representation`
   trains representation and prior; `actor` trains actor and alpha; `joint`
   all. Training randomness: one posterior draw (representation stages) and
   one actor draw (actor stages) per step from `updates`.

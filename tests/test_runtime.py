@@ -72,10 +72,11 @@ class ConfigTests(unittest.TestCase):
                 config["init"]["modules"], ["representation", "prior", "actor"]
             )
             agent = config["agent"]
+            manipulation = path.stem.startswith(("cube", "puzzle"))
+            self.assertEqual(agent["kl_weight"], 0.01 if manipulation else 0.1)
             self.assertEqual(
                 (
                     agent["method"],
-                    agent["kl_weight"],
                     agent["actor_init"],
                     agent["target_kl"],
                     agent["initial_alpha"],
@@ -89,7 +90,6 @@ class ConfigTests(unittest.TestCase):
                 ),
                 (
                     "cvae",
-                    0.001,
                     "prior",
                     0.5,
                     1.0,

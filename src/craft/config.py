@@ -78,9 +78,9 @@ class CVAEAgentConfig:
     contrastive_loss: str = "balanced_binary_nce"
     contrastive_symmetric: bool = False
     reconstruction_weight: float = 1.0
-    # beta of KL(q || sg p). SPiRL kitchen: 5e-4 against a 0.5 * MSE (unit
-    # Gaussian NLL) reconstruction, i.e. 1e-3 against MSE.
-    kl_weight: float = 0.001
+    # beta of KL(q || N(0, I)), per dimension against MSE. Task-dependent:
+    # see docs/method.md (0.1 locomotion/navigation, 0.01 manipulation).
+    kl_weight: float = 0.1
     learning_rate: float = 0.0003
     weight_decay: float = 0.01
     max_grad_norm: float = 10.0

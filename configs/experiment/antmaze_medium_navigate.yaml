@@ -26,7 +26,7 @@ agent:
   contrastive_symmetric: false
   reconstruction_weight: 1.0
   # beta of KL(q(z|s,A) || sg p(z|s,g)), per latent dimension.
-  kl_weight: 0.001
+  kl_weight: 0.1
   learning_rate: 0.0003
   weight_decay: 0.01
   max_grad_norm: 10.0
