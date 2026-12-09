@@ -18,6 +18,11 @@
   tanh, is guided by `score(s, latent(s, A_hat), g)`, regresses dataset chunks,
   and inference is `actor(s, g, condition)`; the decoder is still trained but
   never on the actor's path. Only the actor's last layer shape differs.
+- `action_representation: none` (online only) replaces the representation with
+  `phi = encoder([s; flatten(A)])` and the same `psi`, logits and `b`;
+  `score(s, A, g)` takes the chunk. There is no latent, decoder, reconstruction
+  or update noise; the actor is the `actor_output: action` actor. Critic
+  updates touch only the state-action encoder, goal encoder, `t` and `b`.
 - Ownership: CRL updates encoder, state/goal encoders, head, `t`, `b`;
   reconstruction updates encoder and decoder; actor loss updates only the actor.
   All gradients of one step use pre-update parameters; `joint` equals the
@@ -32,3 +37,17 @@
   code. `init.checkpoint` copies selected module parameters only, so earlier v6
   runs can still initialize new runs. Saved configs without `actor_output`
   are read as `latent`; `actor` copies require equal `actor_output`.
+- Online (docs/online.md): the agent sees `state = obs[:state_dim]` and goals
+  `obs[goal_indices]` of a later stored state (`goal_dim` may differ from the
+  state dimension). Replay rows are (pre-step obs, executed action, post-step
+  trajectory id). Batches keep the keys above, and chunks and goals never
+  leave a trajectory. Collection and replay sampling use their own raw-key
+  streams, and evaluation resets come from the evaluation engine. Updates
+  are `joint`, and a rollout is committed together with its updates or not
+  at all. The CRL baseline (`method: crl`) shares the env, schedule, streams,
+  evaluator and checkpoint lifecycle; its learner tree is the upstream
+  `TrainingState`, stored in the checkpoint's `agent` entry. Saved CRL
+  configs without `crl.chunk_length` are read as 1 (upstream CRL).
+- Mode: `craft --config` dispatches on the YAML `mode` (`offline` default,
+  `online`) and, online, `method` (`craft`, `crl`). Saved offline configs
+  without `mode` are read as `offline`.

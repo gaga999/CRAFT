@@ -9,6 +9,9 @@ import numpy as np
 from flax import nnx
 
 _NUMPY_STREAMS = {"data": 100, "validation": 101, "synthetic": 102}
+# Raw JAX keys for online runs; domains 0-2 are the nnx.Rngs streams below.
+# "parameters" initializes the JaxGCRL CRL baseline (CRAFT uses nnx.Rngs).
+_JAX_STREAMS = {"environment": 3, "collection": 4, "replay": 5, "parameters": 6}
 
 
 @dataclass
@@ -25,6 +28,17 @@ class RandomEngine:
     def task_key(self, task_id):
         """Repeatable evaluation per task, independent of task ordering/cadence."""
         return jax.random.fold_in(self.jax.evaluation.key[...], task_id)
+
+    def jax_stream(self, name):
+        """Raw (uint32[2]) key of a named online stream, as brax expects.
+
+        Fixed per seed and role, independent of the nnx.Rngs streams and of
+        every other named stream.
+        """
+        root = jax.random.fold_in(
+            jax.random.key(self.seed, impl="threefry2x32"), self.role
+        )
+        return jax.random.key_data(jax.random.fold_in(root, _JAX_STREAMS[name]))
 
     def episode_seed(self, task_id, episode):
         sequence = np.random.SeedSequence([self.seed, self.role, 200, task_id, episode])

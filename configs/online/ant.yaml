@@ -1,0 +1,76 @@
+# Online CRAFT on JaxGCRL ant (8-D torques, 29-D state, x-y goal 10 m away).
+# Sources for each setting: docs/online.md.
+mode: online
+method: craft
+seed: 0
+output_dir: runs/online/ant
+agent:
+  chunk_length: 5
+  # Representation capacity, per component (cube_single_noisy sizes).
+  action_encoder_width: 128
+  action_encoder_depth: 4
+  exchange_every: 2
+  # 8 free dimensions per token for 8-D actions.
+  latent_dim: 10
+  state_encoder_width: 128
+  state_encoder_depth: 1
+  goal_encoder_width: 128
+  goal_encoder_depth: 2
+  head_width: 128
+  head_depth: 1
+  embedding_dim: 128
+  decoder_width: 128
+  decoder_depth: 2
+  similarity: cosine
+  max_scale: 30.0
+  actor_width: 256
+  actor_depth: 3
+  actor_inputs: []
+  actor_output: latent
+  guidance: reencoded
+  # Online default; 0 and 1.0 are the planned comparison (docs/online.md).
+  bc_weight: 0.1
+  bc_weighting: none
+  advantage_beta: 1.0
+  advantage_max_weight: 100.0
+  advantage_baseline: actor
+  reconstruction_weight: 1.0
+  latent_noise: 0.2
+  learning_rate: 0.0003
+  actor_learning_rate: 0.0003
+  weight_decay: 0.01
+  actor_weight_decay: 0.0
+  max_grad_norm: 10.0
+env:
+  name: ant
+  backend: spring
+  episode_length: 1000
+  num_envs: 512
+  # Held out of updates; feed the *_val diagnostics.
+  validation_envs: 16
+replay:
+  # Rows per env: 10 episodes (JaxGCRL max/min_replay_size).
+  capacity: 10000
+  prefill_steps: 1000
+  batch_size: 256
+  discount: 0.99
+collection:
+  unroll_length: 62
+  execution_length: 1
+  exploration: action
+  exploration_std: 0.4
+  prefill_policy: uniform
+train:
+  total_env_steps: 10000000
+  # JaxGCRL's ratio: num_envs * (episode_length - 1) / batch_size per rollout.
+  updates_per_rollout: 1998
+  log_interval: 100000
+  eval_interval: 200000
+  save_interval: 1000000
+evaluation:
+  num_envs: 256
+  execution_length: 1
+logging:
+  backend: wandb
+  project: craft-online
+  name: null

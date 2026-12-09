@@ -6,6 +6,10 @@ similarity "cosine": logit = t * unit(phi).unit(psi) + b, t = min(exp(log_scale)
 similarity "dot":    logit = phi.psi / sqrt(D) + b (confidence lives in the norms)
 decoder(s, z) -> A.
 The actor (ChunkActor) outputs a latent for the decoder or the chunk itself.
+
+StateActionRepresentation (agent.action_representation "none") drops the
+action representation: phi = encoder([s; flatten(A)]) as in CRL's sa_encoder,
+with the same goal encoder, similarity, temperature and bias.
 """
 
 import math
@@ -55,9 +59,47 @@ class ChunkDecoder(nnx.Module):
         return jnp.tanh(self.output(self.mixer(x + self.position[...])[:, 1:]))
 
 
-class Representation(nnx.Module):
-    def __init__(self, observation_dim, action_dim, config, *, rngs, batch_size):
+class ContrastiveCritic(nnx.Module):
+    """Critic logit shared by both representations; subclasses set goal_encoder."""
+
+    def _init_logit(self, config, batch_size):
+        self.similarity = config["similarity"]
+        if self.similarity == "cosine":
+            self.log_scale = nnx.Param(jnp.log(jnp.array(10.0, jnp.float32)))
+            # Upper bound on the temperature; above it log_scale gets no gradient.
+            self.max_log_scale = math.log(config["max_scale"])
+        else:
+            # Reference CRL scaling: the norms carry confidence; no temperature.
+            self.dot_scale = 1 / math.sqrt(config["embedding_dim"])
+        # Optimal binary-NCE logit offset for 1 positive : B-1 negatives.
+        self.bias = nnx.Param(-jnp.log(jnp.array(batch_size - 1.0, jnp.float32)))
+
+    def _embedding(self, raw):
+        return unit(raw) if self.similarity == "cosine" else raw
+
+    def goal(self, goals):
+        return self._embedding(self.goal_encoder(goals))
+
+    def temperature(self):
+        if self.similarity == "cosine":
+            return jnp.exp(jnp.minimum(self.log_scale[...], self.max_log_scale))
+        return self.dot_scale
+
+    def logits(self, phi, psi, *, pairwise=False):
+        similarity = (
+            jnp.einsum("id,jd->ij", phi, psi) if pairwise else jnp.sum(phi * psi, -1)
+        )
+        return self.temperature() * similarity + self.bias[...]
+
+
+class Representation(ContrastiveCritic):
+    """`goal_dim` defaults to `observation_dim` (OGBench goals are observations)."""
+
+    def __init__(
+        self, observation_dim, action_dim, config, *, rngs, batch_size, goal_dim=None
+    ):
         h, z, d = (config[k] for k in ("chunk_length", "latent_dim", "embedding_dim"))
+        goal_dim = observation_dim if goal_dim is None else goal_dim
         w = config["action_encoder_width"]
         self.backbone = TokenBackbone(
             observation_dim,
@@ -82,30 +124,22 @@ class Representation(nnx.Module):
             h * z + sw, (config["head_width"],) * config["head_depth"], d, rngs=rngs
         )
         self.goal_encoder = MLP(
-            observation_dim,
+            goal_dim,
             (config["goal_encoder_width"],) * config["goal_encoder_depth"],
             d,
             layer_norm=True,
             rngs=rngs,
         )
         self.decoder = ChunkDecoder(observation_dim, action_dim, config, rngs=rngs)
-        self.similarity = config["similarity"]
-        if self.similarity == "cosine":
-            self.log_scale = nnx.Param(jnp.log(jnp.array(10.0, jnp.float32)))
-            # Upper bound on the temperature; above it log_scale gets no gradient.
-            self.max_log_scale = math.log(config["max_scale"])
-        else:
-            # Reference CRL scaling: the norms carry confidence; no temperature.
-            self.dot_scale = 1 / math.sqrt(d)
-        # Optimal binary-NCE logit offset for 1 positive : B-1 negatives.
-        self.bias = nnx.Param(-jnp.log(jnp.array(batch_size - 1.0, jnp.float32)))
-
-    def _embedding(self, raw):
-        return unit(raw) if self.similarity == "cosine" else raw
+        self._init_logit(config, batch_size)
 
     def latent(self, states, actions):
         tokens = self.backbone(states, actions)[:, 1:]
         return normalize_latent(self.latent_projection(tokens))
+
+    def critic_actions(self, states, actions):
+        """The critic's action input for an executed chunk: its latent."""
+        return self.latent(states, actions)
 
     def state_features(self, states):
         return self.state_encoder(states)
@@ -119,22 +153,8 @@ class Representation(nnx.Module):
     def embed(self, z, state_features):
         return self._embedding(self.head_output(z, state_features))
 
-    def goal(self, goals):
-        return self._embedding(self.goal_encoder(goals))
-
     def phi(self, states, actions):
         return self.embed(self.latent(states, actions), self.state_features(states))
-
-    def temperature(self):
-        if self.similarity == "cosine":
-            return jnp.exp(jnp.minimum(self.log_scale[...], self.max_log_scale))
-        return self.dot_scale
-
-    def logits(self, phi, psi, *, pairwise=False):
-        similarity = (
-            jnp.einsum("id,jd->ij", phi, psi) if pairwise else jnp.sum(phi * psi, -1)
-        )
-        return self.temperature() * similarity + self.bias[...]
 
     def score(self, states, z, goals):
         """Actor objective: the critic logit of latent z under the TRUE state.
@@ -147,6 +167,61 @@ class Representation(nnx.Module):
 
     def decode(self, states, z):
         return self.decoder(states, z)
+
+
+class StateActionRepresentation(ContrastiveCritic):
+    """Critic on the raw pair: phi = encoder([s; a_1..a_H]), psi = goal_encoder(g).
+
+    CRL's sa_encoder design: one MLP over the concatenated state and chunk,
+    symmetric to the goal encoder. There is no action encoder, latent or
+    decoder; the critic's action input is the chunk itself.
+    """
+
+    def __init__(
+        self, observation_dim, action_dim, config, *, rngs, batch_size, goal_dim=None
+    ):
+        goal_dim = observation_dim if goal_dim is None else goal_dim
+        self.chunk_shape = (config["chunk_length"], action_dim)
+        self.state_action_encoder = MLP(
+            observation_dim + config["chunk_length"] * action_dim,
+            (config["state_action_encoder_width"],)
+            * config["state_action_encoder_depth"],
+            config["embedding_dim"],
+            layer_norm=True,
+            rngs=rngs,
+        )
+        self.goal_encoder = MLP(
+            goal_dim,
+            (config["goal_encoder_width"],) * config["goal_encoder_depth"],
+            config["embedding_dim"],
+            layer_norm=True,
+            rngs=rngs,
+        )
+        self._init_logit(config, batch_size)
+
+    def critic_actions(self, states, actions):
+        """The critic's action input for an executed chunk: the chunk itself."""
+        if states.ndim != 2 or actions.shape != (states.shape[0], *self.chunk_shape):
+            raise ValueError(
+                "Expected states [B,O] and configured action chunks [B,H,A]"
+            )
+        return actions
+
+    def phi_raw(self, states, actions):
+        """Unnormalized phi (its norm is a diagnostic in both similarity modes)."""
+        actions = self.critic_actions(states, actions)
+        return self.state_action_encoder(
+            jnp.concatenate([states, actions.reshape(actions.shape[0], -1)], -1)
+        )
+
+    def phi(self, states, actions):
+        return self._embedding(self.phi_raw(states, actions))
+
+    def score(self, states, actions, goals):
+        """Critic logit of (s, A, g) without the bias, as Representation.score."""
+        return self.temperature() * jnp.sum(
+            self.phi(states, actions) * self.goal(goals), -1
+        )
 
 
 ACTOR_INPUTS = ("goal_embedding", "state_embedding")
@@ -171,12 +246,13 @@ class ChunkActor(nnx.Module):
     `actor_inputs`; the actor never updates the representation.
     """
 
-    def __init__(self, observation_dim, action_dim, config, *, rngs):
+    def __init__(self, observation_dim, action_dim, config, *, rngs, goal_dim=None):
         self.output_space = config["actor_output"]
         width = config["latent_dim"] if self.output_space == "latent" else action_dim
         self.shape = (config["chunk_length"], width)
+        goal_dim = observation_dim if goal_dim is None else goal_dim
         self.network = MLP(
-            2 * observation_dim + actor_condition_dim(config),
+            observation_dim + goal_dim + actor_condition_dim(config),
             (config["actor_width"],) * config["actor_depth"],
             self.shape[0] * self.shape[1],
             layer_norm=True,

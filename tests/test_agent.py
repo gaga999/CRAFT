@@ -147,6 +147,8 @@ VALIDATION_METRICS = {
     f"{name}_val"
     for name in (
         "critic/loss",
+        "critic/contrastive",
+        "critic/logsumexp_penalty",
         "critic/top1",
         "critic/logit_positive",
         "critic/logit_negative",
@@ -179,6 +181,8 @@ TRAIN_METRICS = {
     f"{name}_train"
     for name in (
         "critic/loss",
+        "critic/contrastive",
+        "critic/logsumexp_penalty",
         "critic/scale",
         "decoder/rec",
         "actor/q_loss",

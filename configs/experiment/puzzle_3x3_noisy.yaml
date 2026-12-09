@@ -1,4 +1,5 @@
 # Puzzle task: combinatorial button presses with the same arm (action dim 5).
+mode: offline
 seed: 0
 output_dir: runs/puzzle_3x3_noisy
 agent:

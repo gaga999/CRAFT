@@ -37,6 +37,18 @@ def file_hash(path):
     return h.hexdigest()
 
 
+def source_files(root):
+    """Implementation (code and vendored physics assets) and locked dependencies."""
+    return sorted(
+        [
+            *root.glob("src/**/*.py"),
+            *root.glob("src/**/*.xml"),
+            root / "pyproject.toml",
+            root / "uv.lock",
+        ]
+    )
+
+
 def provenance():
     root = Path(__file__).resolve().parents[3]
 
@@ -48,9 +60,7 @@ def provenance():
 
     # Hash implementation and locked dependencies, including untracked source files.
     h = hashlib.sha256()
-    for item in sorted(
-        [*root.glob("src/**/*.py"), root / "pyproject.toml", root / "uv.lock"]
-    ):
+    for item in source_files(root):
         h.update(str(item.relative_to(root)).encode())
         h.update(item.read_bytes())
     status = git("status", "--porcelain")
@@ -125,13 +135,7 @@ def allocate_session(
     with zipfile.ZipFile(
         path / "source.zip", "w", compression=zipfile.ZIP_DEFLATED
     ) as archive:
-        for item in sorted(
-            [
-                *source_root.glob("src/**/*.py"),
-                source_root / "pyproject.toml",
-                source_root / "uv.lock",
-            ]
-        ):
+        for item in source_files(source_root):
             archive.write(item, item.relative_to(source_root))
     OmegaConf.save(config, path / "config.yaml")
     write_json(path / "metadata.json", metadata)

@@ -8,8 +8,12 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    # Online JaxGCRL environments (brax physics); see docs/online.md.
+    "brax>=0.14.2",
     "flax>=0.12.12",
     "jax>=0.12.0.1",
+    # MJX ships with MuJoCo; matching the locked mujoco keeps offline OGBench physics unchanged.
+    "mujoco-mjx==4.0.0",
     "numpy>=2.5.4",
     "ogbench>=1.2.2",
     "omegaconf>=2.4.0",
@@ -33,3 +37,7 @@ build-backend = "uv_build"
 dev = [
     "ruff>=0.17.4",
 ]
+
+[tool.ruff]
+# Vendored third-party code; kept identical to upstream (craft/vendor/*/__init__.py).
+extend-exclude = ["src/craft/vendor/jaxgcrl"]

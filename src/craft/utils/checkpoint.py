@@ -30,14 +30,41 @@ def require_finite(tree):
         raise FloatingPointError("Nonfinite model/optimizer/checkpoint state")
 
 
-def save_checkpoint(path, *, agent, run_state):
-    state = pure_state(agent)
+def flatten_tree(tree):
+    """{keystr(path): host array} of a pytree of arrays (e.g. online trainer state)."""
+    leaves = jax.tree.flatten_with_path(jax.device_get(tree))[0]
+    return {jax.tree_util.keystr(path): np.asarray(value) for path, value in leaves}
+
+
+def restore_tree(template, values, what="trainer state"):
+    """Arrays of `values` in `template`'s structure; validates before building."""
+    leaves, treedef = jax.tree.flatten_with_path(template)
+    names = [jax.tree_util.keystr(path) for path, _ in leaves]
+    if not isinstance(values, dict) or set(values) != set(names):
+        raise ValueError(f"Checkpoint {what} paths do not match")
+    for name, (_, leaf) in zip(names, leaves):
+        value = values[name]
+        if np.shape(value) != np.shape(leaf) or np.asarray(value).dtype != leaf.dtype:
+            raise ValueError(f"Checkpoint {what} shape or dtype differs at {name}")
+    return jax.tree.unflatten(treedef, [jax.numpy.asarray(values[n]) for n in names])
+
+
+def save_checkpoint(path, *, agent, run_state, trainer=None):
+    """Atomic checkpoint; `trainer` is an optional extra pytree (online runs).
+
+    `agent` is the CRAFT NNX agent, or a learner pytree (the JaxGCRL CRL
+    baseline's TrainingState), stored like `trainer` and read with restore_tree.
+    """
+    state = pure_state(agent) if isinstance(agent, nnx.Module) else flatten_tree(agent)
     require_finite(state)
     payload = {
         "format_version": FORMAT_VERSION,
         "agent": jax.device_get(state),
         "run_state": json.dumps(run_state, allow_nan=False),
     }
+    if trainer is not None:
+        payload["trainer"] = flatten_tree(trainer)
+        require_finite(payload["trainer"])
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".checkpoint-")
@@ -64,6 +91,8 @@ def read_checkpoint(path):
         raise TypeError("Malformed NNX checkpoint payload")
     payload["checkpoint_sha256"] = hashlib.sha256(raw).hexdigest()
     require_finite(payload["agent"])
+    if "trainer" in payload:
+        require_finite(payload["trainer"])
     return payload
 
 

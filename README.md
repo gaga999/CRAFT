@@ -20,6 +20,11 @@ uv run python -m unittest discover -s tests -v
 uv run ruff check .
 ```
 
+One command serves every run: the config's `mode` selects offline training
+on OGBench (`mode: offline`, `configs/experiment/`) or online training on
+JaxGCRL (`mode: online`, `configs/online/`, with `method: craft` or the
+`crl` baseline).
+
 `--steps N` limits additional updates without changing the saved schedule.
 `--dry-run` validates/prints settings. OGBench downloads data on first use.
 Shipped real-task configs log to W&B (`WANDB_MODE=offline` for local runs,
@@ -64,6 +69,26 @@ CUDA_VISIBLE_DEVICES=1 JAX_PLATFORMS=cuda XLA_PYTHON_CLIENT_MEM_FRACTION=.25 \
 
 Settings and their evidence are in [method details](docs/method.md).
 
+### Online (JaxGCRL)
+
+The same agent trained online on [JaxGCRL](https://github.com/MichalBortkiewicz/JaxGCRL)
+`ant` (brax, vendored at a pinned commit), next to JaxGCRL's own CRL as a
+baseline under the same protocol. The experiment commands, the reuse and
+the changes online learning needs, the comparison protocol, defaults and
+metrics are in [online details](docs/online.md).
+
+```bash
+uv run craft --config configs/online/smoke.yaml       # CPU plumbing check (smoke_crl.yaml: CRL)
+CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda \
+  uv run --extra cuda craft --config configs/online/ant.yaml        # CRAFT
+CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda \
+  uv run --extra cuda craft --config configs/online/ant_crl.yaml    # CRL baseline
+```
+
+Online, `--steps N` limits additional environment steps (whole rollouts);
+`--restore`, `--evaluate` and `--dry-run` (which also prints the derived
+schedule) work as for offline runs.
+
 ## Architecture
 
 ```text
@@ -97,6 +122,7 @@ features. See [contracts](docs/interfaces.md) and [method decisions](docs/method
 | `similarity` | `cosine` (default), `dot` | Critic logit form; `max_scale` applies to `cosine` only |
 | `actor_inputs` | subset of `goal_embedding`, `state_embedding` | Extra detached actor inputs `psi(g)` and `e_s(s)` |
 | `actor_output` | `latent` (default), `action` | Actor generates `z_hat` for the decoder, or the tanh action chunk directly (BC on dataset chunks; requires `guidance: reencoded`). See [actor-output ablation](#actor-output-ablation) |
+| `action_representation` | `latent` (default), `none` | `none` (online only): no action encoder, decoder, reconstruction or latent noise; `phi = MLP([s; A])` sized by `state_action_encoder_width`/`_depth`. Requires `actor_output: action`, `reconstruction_weight: 0`, `latent_noise: 0`. See [online details](docs/online.md#no-action-representation) |
 | `bc_weighting` | `none` (default), `advantage` | Per-sample BC weight `w = min(exp(advantage_beta * A), advantage_max_weight)`, `A = (score(s, z_data, g) - baseline) / sg(mean abs score)` |
 | `advantage_baseline` | `actor` (default), `batch` | `actor`: the actor's own guided score per sample. `batch`: the batch-mean dataset score, which mixes states and goals and so also favours easy goals |
 
@@ -208,8 +234,8 @@ directory to resume or evaluate:
 ```bash
 RUN_DIR="runs/your-printed-run-directory"
 uv run craft --config "$RUN_DIR/config.yaml" --restore "$RUN_DIR/checkpoint.msgpack"
-uv run python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
-  --restore "$RUN_DIR/checkpoint.msgpack" evaluation.episodes=20
+uv run craft --config "$RUN_DIR/config.yaml" \
+  --restore "$RUN_DIR/checkpoint.msgpack" --evaluate evaluation.episodes=20
 ```
 
 Resume creates a new session under the original run; evaluation writes outside
@@ -225,3 +251,5 @@ settings may change on resume. Ctrl-C saves the latest accepted update.
 | `policies/`, `evaluators/` | Inference composition and task rollouts |
 | `config.py`, `experiments.py`, `cli.py` | Strict settings, assembly, initialization, entry points |
 | `data/`, `envs/`, `trainers/`, `utils/` | Sampling, OGBench, scheduling, RNG/session/checkpoint services |
+| `envs/jaxgcrl.py`, `data/replay.py`, `trainers/online.py`, `evaluators/online.py`, `experiments_online.py` | Online: JaxGCRL env adapter, replay, collect/update loop, evaluation, lifecycle |
+| `baselines/crl.py`, `vendor/jaxgcrl/` | CRL baseline on the online lifecycle; upstream JaxGCRL files (env, CRL, buffer, evaluator) |

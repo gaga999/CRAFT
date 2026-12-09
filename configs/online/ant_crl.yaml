@@ -1,0 +1,48 @@
+# JaxGCRL CRL baseline on ant: upstream networks, losses, buffer and updates
+# (craft.vendor.jaxgcrl). Values from JaxGCRL scripts/train.sh and the CRL
+# class defaults; schedule, environment and evaluation match ant.yaml.
+# Sources and the comparison protocol: docs/online.md.
+mode: online
+method: crl
+seed: 0
+output_dir: runs/online/ant-crl
+crl:
+  # Actions per actor output / critic input; 1 is upstream CRL (docs/online.md).
+  chunk_length: 1
+  policy_lr: 0.0003
+  critic_lr: 0.0003
+  alpha_lr: 0.0003
+  logsumexp_penalty_coeff: 0.1
+  h_dim: 256
+  n_hidden: 2
+  skip_connections: 4
+  use_relu: false
+  repr_dim: 64
+  use_ln: false
+  contrastive_loss_fn: bwd_infonce
+  energy_fn: norm
+env:
+  name: ant
+  backend: spring
+  episode_length: 1000
+  num_envs: 512
+replay:
+  # JaxGCRL max/min_replay_size (rows per env), batch_size, discounting.
+  capacity: 10000
+  prefill_steps: 1000
+  batch_size: 256
+  discount: 0.99
+collection:
+  unroll_length: 62
+train:
+  # Updates per rollout are CRL's own: num_envs * (episode_length - 1) / batch_size = 1998.
+  total_env_steps: 10000000
+  log_interval: 100000
+  eval_interval: 200000
+  save_interval: 1000000
+evaluation:
+  num_envs: 256
+logging:
+  backend: wandb
+  project: craft-online
+  name: null
