@@ -30,7 +30,7 @@ agent:
   actor_output: latent
   guidance: reencoded
   # FQL alpha with normalized Q loss, in latent units; unvalidated (sweep 0.3-10).
-  distill_weight: 1.0
+  distill_weight: 0.3
   flow_steps: 10
   # contrastive_loss: balanced_binary_nce | binary_nce | infonce.
   contrastive_loss: balanced_binary_nce
