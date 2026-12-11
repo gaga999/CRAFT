@@ -42,6 +42,7 @@ def train_offline(
         workers=workers,
         prefetch_batches=prefetch_batches,
         device_prefetch=device_prefetch,
+        chunk_size=steps_per_call,
     ) as batches:
         for stage in stages:
             stop = min(end, offset + stage["steps"])

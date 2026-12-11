@@ -41,7 +41,7 @@ agent:
   # actor_init: prior (copy before the first actor update) | random.
   actor_init: prior
   # Target KL(pi || prior) per latent dimension; alpha follows by dual descent.
-  target_kl: 0.5
+  target_kl: 0.2
   initial_alpha: 1.0
   alpha_learning_rate: 0.0003
 data:

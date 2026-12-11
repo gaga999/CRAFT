@@ -262,12 +262,12 @@ can exceed this model's device time. Training therefore scans up to
 gcd(log, eval, save intervals) ≤ 100 updates per dispatch as a pure function
 of the split state; a nonfinite step rejects the whole chunk on the host, so
 no per-step state copy is kept. Evaluation snapshots the policy once into a
-`jax.jit` of explicit state. `time/data_wait_seconds` and
+`jax.jit` of explicit state, cached per graph so rollouts never rehash it. `time/data_wait_seconds` and
 `time/update_seconds` are per-step averages over the chunk.
 
 Datasets stay in host RAM in OGBench's compact layout; `data.workers` threads
 prepare up to `data.prefetch_batches` CPU batches and `data.device_prefetch`
-device batches. Set `data.workers=0` for synchronous preparation.
+update calls of device batches (each up to 100 batches). Set `data.workers=0` for synchronous preparation.
 
 ## Outputs and resume
 

@@ -20,7 +20,7 @@ Metric names are `<component>/<name>_<split>` with split train or val, so each
 W&B section holds one component and train/val curves sit side by side.
 """
 
-from functools import partial
+from functools import lru_cache, partial
 
 import jax
 import jax.numpy as jnp
@@ -232,13 +232,10 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
         rep_graph, rep_state = nnx.split(self.representation)
         actor_graph, actor_state = nnx.split(self.actor)
 
-        inputs = self.actor_inputs
+        act = _compiled_act(rep_graph, actor_graph, self.actor_inputs)
 
         def policy(observations, goals, key=None):
-            return _act(
-                rep_graph,
-                actor_graph,
-                inputs,
+            return act(
                 rep_state,
                 actor_state,
                 observations,
@@ -375,7 +372,13 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
         return {f"{k}_val": v for k, v in metrics.items()}
 
 
-@partial(jax.jit, static_argnames=("rep_graph", "actor_graph", "inputs"))
+@lru_cache(maxsize=8)
+def _compiled_act(rep_graph, actor_graph, inputs):
+    # Graphs are bound once per policy snapshot: as static arguments they
+    # would be rehashed on every rollout step (~0.9 ms per call).
+    return jax.jit(partial(_act, rep_graph, actor_graph, inputs))
+
+
 def _act(rep_graph, actor_graph, inputs, rep_state, actor_state, observations, goals):
     return act(
         nnx.merge(rep_graph, rep_state),

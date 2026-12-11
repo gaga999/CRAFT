@@ -26,7 +26,7 @@ prior) | actor | joint. With `actor_init: prior` the actor copies the prior's
 weights once, before its first update.
 """
 
-from functools import partial
+from functools import lru_cache, partial
 
 import jax
 import jax.numpy as jnp
@@ -259,16 +259,12 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             raise ValueError("policy source must be actor|prior, latent mean|sample")
         rep_graph, rep_state = nnx.split(self.representation)
         policy_graph, policy_state = nnx.split(getattr(self, source))
-        inputs = self.policy_inputs
+        act = _compiled_act(rep_graph, policy_graph, self.policy_inputs, latent)
 
         def policy(observations, goals, key=None):
             if latent == "sample" and key is None:
                 raise ValueError("Sampled latents need a key")
-            return _act(
-                rep_graph,
-                policy_graph,
-                inputs,
-                latent,
+            return act(
                 rep_state,
                 policy_state,
                 observations,
@@ -398,7 +394,13 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         return {f"{k}_val": v for k, v in metrics.items()}
 
 
-@partial(jax.jit, static_argnames=("rep_graph", "policy_graph", "inputs", "latent"))
+@lru_cache(maxsize=8)
+def _compiled_act(rep_graph, policy_graph, inputs, latent):
+    # Graphs are bound once per policy snapshot: as static arguments they
+    # would be rehashed on every rollout step (~0.9 ms per call).
+    return jax.jit(partial(_act, rep_graph, policy_graph, inputs, latent))
+
+
 def _act(
     rep_graph,
     policy_graph,

@@ -40,6 +40,7 @@ class PrefetchBatches:
         workers=2,
         prefetch_batches=4,
         device_prefetch=2,
+        chunk_size=1,
     ):
         for name, value, minimum in (
             ("batch_size", batch_size, 2),
@@ -47,6 +48,7 @@ class PrefetchBatches:
             ("workers", workers, 0),
             ("prefetch_batches", prefetch_batches, 1),
             ("device_prefetch", device_prefetch, 1),
+            ("chunk_size", chunk_size, 1),
         ):
             if type(value) is not int or value < minimum:
                 raise ValueError(f"{name} must be an integer >= {minimum}")
@@ -55,7 +57,10 @@ class PrefetchBatches:
         self._rng = deepcopy(dataset.rng)
         # Capture the caller's device context before entering a background thread.
         self._device = jax.config.jax_default_device or jax.devices()[0]
-        self._queue = Queue(maxsize=device_prefetch)
+        # Capacity in update calls: next_chunk takes `chunk_size` batches at
+        # once, so a smaller queue would stall the producer while the device
+        # computes and serialize sampling with the update.
+        self._queue = Queue(maxsize=device_prefetch * chunk_size)
         self._stop = Event()
         self._thread = None
         self._current = None
