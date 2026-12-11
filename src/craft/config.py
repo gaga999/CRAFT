@@ -93,8 +93,11 @@ class CVAEAgentConfig:
     actor_learning_rate: float = 0.0003
     # "prior": the actor copies the prior before its first update (SPiRL).
     actor_init: str = "prior"
-    # Target KL(pi || p) per latent dimension; SPiRL kitchen: 5 nats over 10.
-    target_kl: float = 0.5
+    # alpha targets KL(pi || p) = target_kl_ratio * EMA(KL(q || p)): the actor
+    # may leave the prior this many times as far as data chunks do (0.5 from
+    # the sweep in docs/method.md). data_kl_decay: EMA decay per update.
+    target_kl_ratio: float = 0.5
+    data_kl_decay: float = 0.99
     initial_alpha: float = 1.0
     alpha_learning_rate: float = 0.0003
 
@@ -247,10 +250,13 @@ def _validate_cvae(config):
         "prior_learning_rate",
         "actor_learning_rate",
         "alpha_learning_rate",
-        "target_kl",
+        "target_kl_ratio",
         "initial_alpha",
     ):
         finite_float(config[key], f"agent.{key}")
+    finite_float(config["data_kl_decay"], "agent.data_kl_decay", strict=False)
+    if config["data_kl_decay"] >= 1:
+        raise ValueError("agent.data_kl_decay must be in [0, 1)")
     for key in ("kl_weight", "policy_weight_decay"):
         finite_float(config[key], f"agent.{key}", strict=False)
     if config["actor_init"] not in ("prior", "random"):

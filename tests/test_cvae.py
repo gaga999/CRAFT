@@ -57,6 +57,7 @@ VALIDATION_METRICS = {
         "actor/cycle_mse_rel",
         "actor/sample_score_drop",
         "actor/std_ratio",
+        "actor/kl_to_data_kl",
         "balance/crl_to_rec",
         "balance/crl_to_kl",
         "balance/q_to_kl",
@@ -189,15 +190,48 @@ class CVAEAgentTests(unittest.TestCase):
         self.assertTrue(equal(actor, pure_state(random.actor)))
 
     def test_alpha_moves_toward_the_target_kl(self):
-        for target, direction in ((100.0, -1), (1e-6, 1)):
-            with self.subTest(target=target):
+        for ratio, direction in ((1e4, -1), (1e-6, 1)):
+            with self.subTest(ratio=ratio):
                 agent = cvae_agent(
-                    {**self.c, "target_kl": target, "actor_init": "random"}
+                    {**self.c, "target_kl_ratio": ratio, "actor_init": "random"}
                 )
                 before = float(agent.alpha())
                 metrics = agent.update(self.b, stage="actor")
                 self.assertGreater(float(metrics["actor/kl_train"]), 1e-6)
                 self.assertEqual(np.sign(float(agent.alpha()) - before), direction)
+
+    def test_target_is_ratio_times_ema_of_data_kl(self):
+        s, a, goals = (
+            self.b["observations"],
+            self.b["action_chunks"],
+            self.b["actor_goals"],
+        )
+
+        def data_kl(agent):
+            q = agent.representation.posterior(s, a)
+            return float(gaussian_kl(q, agent.prior(s, goals)).mean())
+
+        decay, ratio = self.c["data_kl_decay"], 0.7
+        agent = cvae_agent({**self.c, "target_kl_ratio": ratio})
+        # The first update seeds the EMA with the pre-update divergence.
+        first = data_kl(agent)
+        metrics = agent.update(self.b, stage="joint")
+        np.testing.assert_allclose(metrics["prior/kl_train"], first, rtol=1e-5)
+        np.testing.assert_allclose(metrics["prior/kl_ema_train"], first, rtol=1e-5)
+        np.testing.assert_allclose(
+            metrics["actor/target_kl_train"], ratio * first, rtol=1e-5
+        )
+        # Later updates average; the frozen actor stage measures the same KL.
+        for stage in ("joint", "actor"):
+            ema, current = float(agent.data_kl[...]), data_kl(agent)
+            metrics = agent.update(self.b, stage=stage)
+            expected = decay * ema + (1 - decay) * current
+            np.testing.assert_allclose(
+                metrics["prior/kl_ema_train"], expected, rtol=1e-5
+            )
+            np.testing.assert_allclose(
+                metrics["actor/target_kl_train"], ratio * expected, rtol=1e-5
+            )
 
     def test_guidance_reaches_the_actor_through_fixed_decoder_and_critic(self):
         s, goals = self.b["observations"], self.b["actor_goals"]
@@ -312,7 +346,10 @@ class CVAEConfigTests(unittest.TestCase):
             "agent.actor_output=latent",
             "agent.latent_noise=0.2",
             "agent.actor_init=decoder",
-            "agent.target_kl=0",
+            "agent.target_kl_ratio=0",
+            "agent.target_kl=0.5",
+            "agent.data_kl_decay=1",
+            "agent.data_kl_decay=-0.1",
             "agent.initial_alpha=-1",
             "agent.kl_weight=-1",
             "agent.kl_weight=nan",

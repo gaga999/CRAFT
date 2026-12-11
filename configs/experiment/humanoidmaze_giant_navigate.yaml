@@ -25,7 +25,7 @@ agent:
   contrastive_loss: balanced_binary_nce
   contrastive_symmetric: false
   reconstruction_weight: 1.0
-  # beta of KL(q(z|s,A) || sg p(z|s,g)), per latent dimension.
+  # beta of KL(q(z|s,A) || N(0, I)), per latent dimension.
   kl_weight: 0.1
   learning_rate: 0.0003
   weight_decay: 0.01
@@ -40,8 +40,10 @@ agent:
   actor_learning_rate: 0.0003
   # actor_init: prior (copy before the first actor update) | random.
   actor_init: prior
-  # Target KL(pi || prior) per latent dimension; alpha follows by dual descent.
-  target_kl: 0.5
+  # alpha drives KL(pi || prior) to target_kl_ratio * EMA(KL(q || prior)),
+  # the data chunks' own divergence from the prior (EMA decay per update).
+  target_kl_ratio: 0.5
+  data_kl_decay: 0.99
   initial_alpha: 1.0
   alpha_learning_rate: 0.0003
 data:

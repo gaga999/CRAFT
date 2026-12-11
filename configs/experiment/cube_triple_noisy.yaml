@@ -1,0 +1,78 @@
+# Three-cube manipulation from noisy data (obs 46, action 5, episode 1000).
+seed: 0
+output_dir: runs/cube_triple_noisy
+agent:
+  method: cvae
+  chunk_length: 5
+  # Representation capacity, per component.
+  action_encoder_width: 128
+  action_encoder_depth: 4
+  exchange_every: 2
+  latent_dim: 8
+  state_encoder_width: 512
+  state_encoder_depth: 3
+  goal_encoder_width: 512
+  goal_encoder_depth: 4
+  head_width: 128
+  head_depth: 1
+  embedding_dim: 128
+  decoder_width: 128
+  decoder_depth: 2
+  # Critic score: cosine (t * cos + b, t <= max_scale) or dot (phi.psi / sqrt(D) + b).
+  similarity: cosine
+  max_scale: 30.0
+  # contrastive_loss: balanced_binary_nce | binary_nce | infonce.
+  contrastive_loss: balanced_binary_nce
+  contrastive_symmetric: false
+  reconstruction_weight: 1.0
+  # beta of KL(q(z|s,A) || N(0, I)), per latent dimension.
+  kl_weight: 0.01
+  learning_rate: 0.0003
+  weight_decay: 0.01
+  max_grad_norm: 10.0
+  # Prior p(z|s,g) (BC) and actor pi(z|s,g) (guided) share this architecture.
+  # policy_inputs: subset of [goal_embedding, state_embedding] (detached).
+  policy_width: 256
+  policy_depth: 3
+  policy_inputs: []
+  policy_weight_decay: 0.0
+  prior_learning_rate: 0.0003
+  actor_learning_rate: 0.0003
+  # actor_init: prior (copy before the first actor update) | random.
+  actor_init: prior
+  # alpha drives KL(pi || prior) to target_kl_ratio * EMA(KL(q || prior)),
+  # the data chunks' own divergence from the prior (EMA decay per update).
+  target_kl_ratio: 0.5
+  data_kl_decay: 0.99
+  initial_alpha: 1.0
+  alpha_learning_rate: 0.0003
+data:
+  name: cube-triple-noisy-v0
+  directory: data/ogbench
+  path: null
+  synthetic: false
+  batch_size: 1024
+  discount: 0.95
+  workers: 2
+  prefetch_batches: 4
+  device_prefetch: 2
+train:
+  stages:
+    - name: joint
+      steps: 1000000
+  log_interval: 1000
+  eval_interval: 100000
+  save_interval: 50000
+evaluation:
+  episodes: 10
+  execution_length: 2
+  # policy: actor | prior (BC baseline); latent: mean | sample.
+  policy: actor
+  latent: mean
+init:
+  checkpoint: null
+  modules: [representation, prior, actor]
+logging:
+  backend: wandb
+  project: craft
+  name: null

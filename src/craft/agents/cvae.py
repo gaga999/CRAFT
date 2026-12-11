@@ -15,11 +15,16 @@ Gradient ownership (all gradients of one step use pre-update parameters):
 - prior: KL(sg q || p). No critic signal ever reaches the prior.
 - actor: -score(s, mu_q(s, D(s, z ~ pi)), g) / sg(mean|score|)
   + sg(alpha) * KL(pi || sg p).
-- alpha (log-parameterized): alpha * sg(target_kl - KL(pi || p)), SPiRL's
-  dual update toward a target divergence.
+- alpha (log-parameterized): alpha * sg(target - KL(pi || p)), SPiRL's dual
+  update toward a target divergence, here relative to the data:
+  target = target_kl_ratio * EMA(KL(q || p)). The actor may leave the prior
+  `target_kl_ratio` times as far as real data chunks do, so the budget
+  follows the rate (`kl_weight`, `latent_dim`, inactive dimensions) instead
+  of a fixed number of nats.
 KLs are analytic, averaged over the H*Z latent dimensions and the batch, so
-`kl_weight` and `target_kl` are per dimension. The posterior and the actor
-draw their reparameterization noise from the checkpointed `updates` stream.
+`kl_weight` is per dimension; the ratio is the same summed or averaged. The
+posterior and the actor draw their reparameterization noise from the
+checkpointed `updates` stream.
 Goals: value (geometric) goals for CRL; actor (uniform) goals for the prior
 and the actor. Stages: representation (with the
 prior) | actor | joint. With `actor_init: prior` the actor copies the prior's
@@ -105,7 +110,10 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         self.contrastive_symmetric = config["contrastive_symmetric"]
         self.reconstruction_weight = config["reconstruction_weight"]
         self.kl_weight = config["kl_weight"]
-        self.target_kl = config["target_kl"]
+        self.target_kl_ratio = config["target_kl_ratio"]
+        self.data_kl_decay = config["data_kl_decay"]
+        # EMA of KL(q || p) on training batches; seeded by the first update.
+        self.data_kl = nnx.Variable(jnp.array(0.0, jnp.float32))
         self.rngs = rngs
         self.step = nnx.Variable(jnp.array(0, jnp.int32))
 
@@ -181,7 +189,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 has_aux=True,
             )(rep)
             q = sg(q)
-            prior_kl, grads["prior"] = nnx.value_and_grad(
+            data_kl, grads["prior"] = nnx.value_and_grad(
                 lambda m: mean_kl(q, m(s, goals, condition)).mean()
             )(self.prior)
             metrics.update(
@@ -189,7 +197,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                     "critic/loss_train": terms["crl"],
                     "decoder/rec_train": terms["rec"],
                     "latent/kl_train": terms["kl"],
-                    "prior/kl_train": prior_kl,
+                    "prior/kl_train": data_kl,
                     "balance/grad_norm_representation_train": optax.tree.norm(
                         grads["representation"]
                     ),
@@ -198,9 +206,19 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             )
             if rep.similarity == "cosine":
                 metrics["critic/scale_train"] = rep.temperature()
+        else:  # frozen representation and prior: same quantity, no gradient
+            data_kl = mean_kl(sg(rep.posterior(s, a)), prior).mean()
+        decay = self.data_kl_decay
+        self.data_kl[...] = jnp.where(
+            self.step[...] == 0,
+            data_kl,
+            decay * self.data_kl[...] + (1 - decay) * data_kl,
+        )
+        metrics["prior/kl_ema_train"] = self.data_kl[...]
         if stage != "representation":
             key = self.rngs.updates()
             alpha = self.alpha()
+            target = self.target_kl_ratio * self.data_kl[...]
 
             def actor_objective(actor):
                 q_loss, kl, score = self.actor_terms(
@@ -211,15 +229,14 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             (_, (q_loss, kl, score)), grads["actor"] = nnx.value_and_grad(
                 actor_objective, has_aux=True
             )(self.actor)
-            grads["alpha"] = nnx.grad(lambda m: m() * sg(self.target_kl - kl))(
-                self.alpha
-            )
+            grads["alpha"] = nnx.grad(lambda m: m() * sg(target - kl))(self.alpha)
             data_score = rep.score(s, rep.latent(s, a), goals)
             metrics.update(
                 {
                     "actor/q_loss_train": q_loss,
                     "actor/kl_train": kl,
                     "actor/alpha_train": alpha,
+                    "actor/target_kl_train": target,
                     "actor/score_gain_train": (score - data_score).mean(),
                     "balance/grad_norm_actor_train": optax.tree.norm(grads["actor"]),
                 }
@@ -378,6 +395,9 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 self.guided_score(s, pi[0], goals) - sampled_score
             ).mean(),
             "actor/std_ratio": (jnp.exp(pi[1]) / jnp.exp(prior[1])).mean(),
+            # Realized target_kl_ratio: actor vs data divergence from the prior.
+            "actor/kl_to_data_kl": mean_kl(pi, prior).mean()
+            / (mean_kl(q, prior).mean() + 1e-8),
             "balance/crl_to_rec": crl_grad / (rec_grad + 1e-8),
             "balance/crl_to_kl": crl_grad / (kl_grad + 1e-8),
             "balance/q_to_kl": actor_grad("q") / (actor_grad("kl") + 1e-8),

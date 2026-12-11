@@ -110,10 +110,23 @@ tasks. Success under these settings is not yet measured.
 
 - `latent_dim`: 8 for 5-D arm actions (6 free dimensions per token), 4 for 2-D
   pointmaze; unvalidated.
+- Manipulation configs cover all 18 OGBench state-based manipulation datasets
+  (play and noisy) and share every setting except encoder width:
+
+  | Configs | State / goal encoder | Rationale |
+  | --- | --- | --- |
+  | `cube_single_*` | 128x1 / 128x2 | One object, 28-D state |
+  | `cube_double_*`, `scene_*`, `puzzle_3x3_*`, `puzzle_4x4_*` | 256x3 / 256x4 | Multi-object states |
+  | `cube_{triple,quadruple}_*`, `puzzle_{4x5,4x6}_*` | 512x3 / 512x4 | 3-4 cubes or 20-24 buttons (46-115-D), 3-5x more data; unvalidated |
+
+  `discount` stays 0.95 for the 1000-step tasks: at that discount the critic's
+  pairwise AUC 200 steps ahead was 0.89-0.95 on cube-double and scene, while
+  cube-double success was near 0, so the horizon is not what limits the cube
+  tasks. Puzzle is horizon-limited (see below); no other discount was run.
 - `discount`: 0.95 for manipulation (reference default); 0.99 for pointmaze
   navigation (OGBench convention for long navigation horizons); unvalidated here.
-- Size: batch 256, width/embedding 128, no critic ensemble. The reference uses
-  batch 1024, 512-wide networks and a two-critic minimum.
+- Size: batch 1024, widths 128-512, embedding 128, no critic ensemble. The
+  reference uses 512-wide networks and a two-critic minimum.
 - Deterministic actor: in multimodal data it regresses to the mean latent. That
   this mean decodes to useful actions is the hypothesis under test, not a given.
 
@@ -197,7 +210,7 @@ the critic and guidance are CRAFT's.
 | Critic input | `mu_q`, not a sample | With a sample, CRL would push `std_q` to 0 against the KL. The guided score re-encodes the executed chunk, which also yields `mu_q` |
 | `kl_weight` | 0.1 locomotion/navigation, 0.01 manipulation (cube, puzzle); per dimension, means over batch and dimensions | Sweep at 200k steps (success, 3 seeds): puzzle 0.01 = 0.74/0.56/0.60 vs 0.1 = 0.30/0.18/0.42; antmaze-large 0.1 = 0.44/0.30/0.52 vs 0.01 = 0.20/0.04/0.02; 0.001 (SPiRL's scale) fails on both (0.10, 0.08): the posterior becomes a deterministic code with one active dimension per action dimension. One seed: antsoccer 0.1 > 0.01 (0.08 vs 0 at 100k); cube_single indifferent. Humanoidmaze, pointmaze, cube_double untested |
 | Actor regularizer | KL(pi \|\| sg p), analytic | SPiRL's policy divergence (`dist.kl_divergence(prior_dist)`, prior detached); SPiRL samples it (10 draws), analytic is exact for diagonal Gaussians. Mode-seeking: the actor may pick one prior mode |
-| `target_kl`, alpha | 0.5 per dimension; alpha loss `alpha * sg(target - KL)`, log-parameterized, lr 3e-4, initial 1 | SPiRL kitchen: 5 nats summed over 10 latent dimensions; alpha loss and lr from SPiRL. Initial alpha unvalidated |
+| Actor KL target, alpha | `target_kl_ratio * EMA(KL(q \|\| p))`, ratio 0.5, EMA decay 0.99 per update; alpha loss `alpha * sg(target - KL)`, log-parameterized, lr 3e-4, initial 1 | Alpha loss and lr from SPiRL. SPiRL's target is fixed (kitchen: 5 nats over 10 dimensions); the relative target is CRAFT's. Ratio from the sweep below. A fixed 0.5 per dimension gave, as KL(pi \|\| p) / KL(q \|\| p): puzzle 0.5 (succeeded), antsoccer 1.6, humanoidmaze-large 2.3 (actor 2x farther from data than zgen, falls and freezes), antmaze-large 2.7. Initial alpha unvalidated |
 | Score term | `-score / sg(mean\|score\|)`, one reparameterized sample | Same normalization as CRAFT; SPiRL uses a Q-function with SAC |
 | Actor initialization | copy of the prior before the first actor update | SPiRL `PriorInitializedPolicy` |
 | `log_std` bounds | smooth (-10, 2), heads initialized near N(0, I) | SPiRL clamps to [-10, 2]. A random-init log-std head put some dimensions near std e^-5 and made the initial KL ~1e4 |
@@ -205,13 +218,37 @@ the critic and guidance are CRAFT's.
 
 Shipped configs share every CVAE setting except `kl_weight`. CRAFT's per-task
 `bc_weight` (3 for antsoccer) has no counterpart; the analogous knob is
-`target_kl`, not yet tuned. `target_kl` averages over all H*Z dimensions,
-including inactive ones, so raising `kl_weight` (fewer active dimensions)
-widens the actor's budget per active dimension.
+`target_kl_ratio`. A fixed target averaged over all H*Z dimensions counted
+inactive ones, so its meaning changed with `kl_weight` and `latent_dim`; data
+chunks have KL(q || p) near 0 on inactive dimensions, so the relative target
+follows the active ones. It is one global budget: states where data is far
+from the prior (e.g. a fallen humanoid) share it with states where it is near.
+
+`target_kl_ratio` sweep (200k steps, one seed, 50 evaluation episodes per run;
+`runs/rhosweep`, `runs/mansweep`). The realized ratio
+`actor/kl_to_data_kl_val` matched the target within 5% in every run.
+
+| Success | 0.5 | 1 | 2 |
+| --- | --- | --- | --- |
+| puzzle-3x3-noisy | **0.64** | 0.24 | 0.02 |
+| cube-single-noisy | **0.34** | 0.06 | 0.00 |
+| puzzle-4x4-play | **0.36** | 0.32 | 0.10 |
+| scene-play | **0.20** | 0.14 | 0.06 |
+| cube-double-play | 0.04 | 0.00 | 0.00 |
+| cube-double-noisy | 0.00 | 0.00 | 0.00 |
+| humanoidmaze-large | 0.14 | 0.18 | 0.22 |
+
+Larger ratios lower alpha and move decoded actions away from the data
+(`action_mse_rel_val` about 1.4 -> 2.1 on the noisy sets) while the critic's
+`score_gain_val` rises: guidance exploits the critic off the data. Noisy sets,
+whose data KL is about 3x that of play sets, are the most sensitive.
+Humanoidmaze differences are within noise. 0.5 is the default for all configs;
+ratios below 0.5 and the locomotion configs other than humanoidmaze-large are
+untested.
 
 Read order for a failed run: `critic/auc_<k>_val`; `latent/active_fraction_val`,
 `decoder/rec_to_shuffled_val` (collapse); `latent/kl_val` with `latent/posterior_std_val` (rate); `prior/kl_val`; `actor/kl_train`
-vs `target_kl` with `actor/alpha_train`; `actor/score_gain_val` vs
+vs `actor/target_kl_train` with `actor/alpha_train`; `actor/score_gain_val` vs
 `prior/score_gain_val` (guidance gain); `actor/action_mse_rel_val`,
 `actor/cycle_mse_rel_val` (leaving the data); then success of actor vs prior.
 

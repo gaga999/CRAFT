@@ -48,13 +48,28 @@ class ConfigTests(unittest.TestCase):
                 "antmaze_large_navigate",
                 "antmaze_medium_navigate",
                 "antsoccer_arena_navigate",
+                "cube_double_noisy",
                 "cube_double_play",
+                "cube_quadruple_noisy",
+                "cube_quadruple_play",
                 "cube_single_noisy",
+                "cube_single_play",
+                "cube_triple_noisy",
+                "cube_triple_play",
                 "humanoidmaze_giant_navigate",
                 "humanoidmaze_large_navigate",
                 "humanoidmaze_medium_navigate",
                 "pointmaze_medium",
                 "puzzle_3x3_noisy",
+                "puzzle_3x3_play",
+                "puzzle_4x4_noisy",
+                "puzzle_4x4_play",
+                "puzzle_4x5_noisy",
+                "puzzle_4x5_play",
+                "puzzle_4x6_noisy",
+                "puzzle_4x6_play",
+                "scene_noisy",
+                "scene_play",
                 "smoke",
             ],
         )
@@ -72,13 +87,14 @@ class ConfigTests(unittest.TestCase):
                 config["init"]["modules"], ["representation", "prior", "actor"]
             )
             agent = config["agent"]
-            manipulation = path.stem.startswith(("cube", "puzzle"))
+            manipulation = path.stem.startswith(("cube", "puzzle", "scene"))
             self.assertEqual(agent["kl_weight"], 0.01 if manipulation else 0.1)
             self.assertEqual(
                 (
                     agent["method"],
                     agent["actor_init"],
-                    agent["target_kl"],
+                    agent["target_kl_ratio"],
+                    agent["data_kl_decay"],
                     agent["initial_alpha"],
                     agent["max_scale"],
                     agent["weight_decay"],
@@ -92,6 +108,7 @@ class ConfigTests(unittest.TestCase):
                     "cvae",
                     "prior",
                     0.5,
+                    0.99,
                     1.0,
                     30.0,
                     0.01,
