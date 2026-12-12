@@ -110,10 +110,23 @@ tasks. Success under these settings is not yet measured.
 
 - `latent_dim`: 8 for 5-D arm actions (6 free dimensions per token), 4 for 2-D
   pointmaze; unvalidated.
+- Manipulation configs cover all 18 OGBench state-based manipulation datasets
+  and differ only in `target_kl` (above) and encoder width:
+
+  | Configs | State / goal encoder | Rationale |
+  | --- | --- | --- |
+  | `cube_single_*` | 128x1 / 128x2 | One object, 28-D state |
+  | `cube_double_*`, `scene_*`, `puzzle_3x3_*`, `puzzle_4x4_*` | 256x3 / 256x4 | Multi-object states |
+  | `cube_{triple,quadruple}_*`, `puzzle_{4x5,4x6}_*` | 512x3 / 512x4 | 3-4 cubes or 20-24 buttons (46-115-D), 3-5x more data; unvalidated |
+
+  `discount` stays 0.95 for the 1000-step tasks: with it the critic's pairwise
+  AUC 200 steps ahead was 0.89-0.95 on cube-double and scene while their
+  success was near 0, so the horizon does not limit the cube tasks. Puzzle is
+  horizon-limited (see below); no other discount was run.
 - `discount`: 0.95 for manipulation (reference default); 0.99 for pointmaze
   navigation (OGBench convention for long navigation horizons); unvalidated here.
-- Size: batch 256, width/embedding 128, no critic ensemble. The reference uses
-  batch 1024, 512-wide networks and a two-critic minimum.
+- Size: batch 1024, widths 128-512, embedding 128, no critic ensemble. The
+  reference uses 512-wide networks and a two-critic minimum.
 - Deterministic actor: in multimodal data it regresses to the mean latent. That
   this mean decodes to useful actions is the hypothesis under test, not a given.
 
@@ -197,17 +210,50 @@ the critic and guidance are CRAFT's.
 | Critic input | `mu_q`, not a sample | With a sample, CRL would push `std_q` to 0 against the KL. The guided score re-encodes the executed chunk, which also yields `mu_q` |
 | `kl_weight` | 0.1 locomotion/navigation, 0.01 manipulation (cube, puzzle); per dimension, means over batch and dimensions | Sweep at 200k steps (success, 3 seeds): puzzle 0.01 = 0.74/0.56/0.60 vs 0.1 = 0.30/0.18/0.42; antmaze-large 0.1 = 0.44/0.30/0.52 vs 0.01 = 0.20/0.04/0.02; 0.001 (SPiRL's scale) fails on both (0.10, 0.08): the posterior becomes a deterministic code with one active dimension per action dimension. One seed: antsoccer 0.1 > 0.01 (0.08 vs 0 at 100k); cube_single indifferent. Humanoidmaze, pointmaze, cube_double untested |
 | Actor regularizer | KL(pi \|\| sg p), analytic | SPiRL's policy divergence (`dist.kl_divergence(prior_dist)`, prior detached); SPiRL samples it (10 draws), analytic is exact for diagonal Gaussians. Mode-seeking: the actor may pick one prior mode |
-| `target_kl`, alpha | 0.5 per dimension; alpha loss `alpha * sg(target - KL)`, log-parameterized, lr 3e-4, initial 1 | SPiRL kitchen: 5 nats summed over 10 latent dimensions; alpha loss and lr from SPiRL. Initial alpha unvalidated |
+| `target_kl`, alpha | per dimension (mean over H*Z): manipulation 0.15 play, 0.4 noisy cube/scene, 0.5 noisy puzzle (about 0.5 x KL(q \|\| p) of the data); 0.2 antsoccer and humanoidmaze-large; 0.5 otherwise. Alpha loss `alpha * sg(target - KL)`, log-parameterized, lr 3e-4, initial 1 | SPiRL kitchen: 5 nats summed over 10 latent dimensions; alpha loss and lr from SPiRL. Manipulation values from the measurements below; locomotion values and initial alpha unvalidated |
 | Score term | `-score / sg(mean\|score\|)`, one reparameterized sample | Same normalization as CRAFT; SPiRL uses a Q-function with SAC |
 | Actor initialization | copy of the prior before the first actor update | SPiRL `PriorInitializedPolicy` |
 | `log_std` bounds | smooth (-10, 2), heads initialized near N(0, I) | SPiRL clamps to [-10, 2]. A random-init log-std head put some dimensions near std e^-5 and made the initial KL ~1e4 |
 | Evaluation | decoded mean of pi; `evaluation.latent=sample` and `evaluation.policy=prior` as standalone evaluations | The decoder is nonlinear, so the mean policy differs from the optimized expectation; `sample_score_drop_val` measures the gap |
 
-Shipped configs share every CVAE setting except `kl_weight`. CRAFT's per-task
-`bc_weight` (3 for antsoccer) has no counterpart; the analogous knob is
-`target_kl`, not yet tuned. `target_kl` averages over all H*Z dimensions,
-including inactive ones, so raising `kl_weight` (fewer active dimensions)
-widens the actor's budget per active dimension.
+Shipped configs share every CVAE setting except `kl_weight` and `target_kl`.
+CRAFT's per-task `bc_weight` (3 for antsoccer) has no counterpart; the
+analogous knob is `target_kl`. It averages over all H*Z dimensions, including
+inactive ones, so values transfer only between configs with the same
+`kl_weight`, `latent_dim` and `chunk_length` (all manipulation configs: 0.01,
+8, 5); raising `kl_weight` (fewer active dimensions) widens the actor's budget
+per active dimension.
+
+Manipulation `target_kl` is 0.5 times the data's own KL(q || p) at
+`kl_weight` 0.01. That KL plateaus by about 100k steps at 0.27-0.33 on play data
+and 0.82-0.85 (cube, scene) or 0.95-0.98 (puzzle) on noisy data, where the
+posterior also encodes per-step action noise. Families without a run (3-4
+cubes, 4x5/4x6 puzzles, cube-single and puzzle-3x3 play) assume the value of
+their data type. Check `target_kl / prior/kl_train` near 0.5 after 100k steps.
+
+Evidence (success at 200k, one seed unless noted). Absolute targets come from
+a relative-target sweep on branch `adaptive-kl` (target = rho * EMA of
+KL(q || p)) and from fixed-target runs on this branch; "rho" is the realized
+KL(pi || p) / KL(q || p):
+
+| Data (kl_weight 0.01) | rho 0.5 | rho 1 | rho 2 |
+| --- | --- | --- | --- |
+| puzzle-3x3-noisy | 0.74 / 0.56 / 0.60 (3 seeds); 0.94 at 1M | 0.24 | 0.02 |
+| cube-single-noisy | 0.34 (0.20 rerun; 0.16 at rho 0.6) | 0.06 | 0 |
+| puzzle-4x4-play | 0.36 | 0.32 | 0.10 |
+| scene-play | 0.20 | 0.14 | 0.06 |
+| cube-double-play | 0.04 | 0 | 0 |
+| cube-double-noisy, scene-noisy, puzzle-4x4-noisy | 0-0.04 | 0 | 0 |
+
+The ratio, not the absolute value, transfers: rho 0.5 was best on every
+dataset while the absolute target ranged over 0.13-0.49, and at rho 0.5 actor
+actions sat 1.7-2.7x the prior's MSE from the data on both play and noisy
+data (`actor/action_mse_rel_val` / `prior/action_mse_rel_val`). The
+`kl_weight` sweep agrees on puzzle (fixed 0.5: rho 0.51 -> 0.63 mean, 0.74 ->
+0.32, 1.16 -> 0.30 mean). Below rho 0.5 is untested; tighter is not free: on
+puzzle-3x3-noisy at 1M the BC prior scores 0.00 and the actor 0.94.
+cube-double, scene and puzzle-4x4 on noisy data fail at every ratio, so the
+target is not their bottleneck.
 
 Read order for a failed run: `critic/auc_<k>_val`; `latent/active_fraction_val`,
 `decoder/rec_to_shuffled_val` (collapse); `latent/kl_val` with `latent/posterior_std_val` (rate); `prior/kl_val`; `actor/kl_train`

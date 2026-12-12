@@ -25,7 +25,7 @@ agent:
   contrastive_loss: balanced_binary_nce
   contrastive_symmetric: false
   reconstruction_weight: 1.0
-  # beta of KL(q(z|s,A) || sg p(z|s,g)), per latent dimension.
+  # beta of KL(q(z|s,A) || N(0, I)), per latent dimension.
   kl_weight: 0.01
   learning_rate: 0.0003
   weight_decay: 0.01
@@ -40,8 +40,10 @@ agent:
   actor_learning_rate: 0.0003
   # actor_init: prior (copy before the first actor update) | random.
   actor_init: prior
-  # Target KL(pi || prior) per latent dimension; alpha follows by dual descent.
-  target_kl: 0.5
+  # Target KL(pi || prior) per latent dimension (mean over H*Z); alpha follows
+  # by dual descent. About 0.5 x KL(q || p) of the data: 0.15 play, 0.4 noisy
+  # cube/scene, 0.5 noisy puzzle (docs/method.md).
+  target_kl: 0.4
   initial_alpha: 1.0
   alpha_learning_rate: 0.0003
 data:

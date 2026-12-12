@@ -67,6 +67,8 @@ CUDA_VISIBLE_DEVICES=1 JAX_PLATFORMS=cuda XLA_PYTHON_CLIENT_MEM_FRACTION=.25 \
 | `cube_single_noisy.yaml` | `cube-single-noisy-v0` | main task | 1M |
 | `puzzle_3x3_noisy.yaml` | `puzzle-3x3-noisy-v0` | puzzle task | 1M |
 | `cube_double_play.yaml` | `cube-double-play-v0` | hard task | 1M |
+| `{cube_single,cube_double,scene,puzzle_3x3,puzzle_4x4}_{play,noisy}.yaml` | matching `*-{play,noisy}-v0` | manipulation | 1M |
+| `{cube_triple,cube_quadruple,puzzle_4x5,puzzle_4x6}_{play,noisy}.yaml` | matching `*-{play,noisy}-v0` (1000-step episodes) | long-horizon manipulation | 1M |
 | `antmaze_{medium,large,giant}_navigate.yaml` | `antmaze-*-navigate-v0` | long-horizon locomotion (CRL-favourable) | 1M |
 | `humanoidmaze_{medium,large,giant}_navigate.yaml` | `humanoidmaze-*-navigate-v0` | high-dimensional locomotion (CRL-favourable) | 1M |
 | `antsoccer_arena_navigate.yaml` | `antsoccer-arena-navigate-v0` | two-phase locomotion (reach ball, carry it) | 1M |
@@ -172,8 +174,8 @@ action units for the other.
 goal-conditioned CVAE on the same CRL representation, with a BC prior and a
 separately guided actor (SPiRL-style). On this branch every shipped config
 uses it; representation, data and schedule settings equal the task's CRAFT
-config, and the CVAE keys (`target_kl`, ...) are the same for all tasks except
-`kl_weight` ([method](docs/method.md#cvae-baseline)).
+config, and the CVAE keys are the same for all tasks except `kl_weight` and
+`target_kl` ([method](docs/method.md#cvae-baseline)).
 
 ```text
 posterior q(z|s,A): CRL backbone -> (mu_q, log std_q) per token   (never sees g)
@@ -243,7 +245,7 @@ actor and balance rows:
 | | `mu_rms_val`, `posterior_std_val` | Latent scale and posterior noise | std far below the spread of `mu`: deterministic AE, holes between codes |
 | prior | `kl_train`, `kl_val` | KL(q &#124;&#124; p) per dimension: BC fit (val: generalization) | high: the prior cannot predict the codes |
 | | `score_gain_val`, `action_mse_rel_val`, `goal_sensitivity_val` | BC policy (decoded mean) vs data: critic gain, distance / data variance, action change when goals swap | goal sensitivity near 0: goal-blind BC |
-| actor | `q_loss_train`, `kl_train`, `alpha_train` | Guidance term; KL(pi &#124;&#124; p) per dimension vs `target_kl`; dual variable | KL far from target with alpha at an extreme |
+| actor | `q_loss_train`, `kl_train`, `alpha_train` | Guidance term; KL(pi &#124;&#124; p) per dimension vs `target_kl`; dual variable. `target_kl / prior/kl_train` is the ratio to the data's KL (0.5 measured best) | KL far from target with alpha at an extreme |
 | | `score_gain_train`, `score_gain_val` | Actor vs data under the critic | not above `prior/score_gain_val`: guidance gives nothing |
 | | `action_mse_rel_val`, `goal_sensitivity_val` | As for the prior | action MSE > 1: off the data |
 | | `cycle_mse_rel_val` | Re-encoding error of the actor mean / spread of `mu`, over active dimensions | large: decoder input unlike training |
