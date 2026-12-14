@@ -59,6 +59,19 @@ class CVAEAgentConfig:
     representation keys. KL terms are per latent dimension."""
 
     method: str = "cvae"
+    # "shared": the critic reads the posterior mean and CRL trains the CVAE
+    # encoder. "separate" (ablation): the critic has its own encoder trained
+    # by CRL only; the CVAE is trained by reconstruction and KL only.
+    critic_encoder: str = "shared"
+    # Separate critic only. AdamW decay of the critic (null: weight_decay) and
+    # its latent: "linear" (the shared model's critic path) or "normalized"
+    # (parameter-free LayerNorm per action token, as in CRAFT).
+    critic_weight_decay: float | None = None
+    critic_latent: str = "linear"
+    # Separate critic, normalized latent only: Gaussian noise on the critic's
+    # latent during CRL training (then LayerNorm again, as CRAFT's
+    # latent_noise); scoring stays deterministic. 0 disables.
+    critic_latent_noise: float = 0.0
     chunk_length: int = 5
     action_encoder_width: int = 128
     action_encoder_depth: int = 4
@@ -253,8 +266,32 @@ def _validate_cvae(config):
         finite_float(config[key], f"agent.{key}")
     for key in ("kl_weight", "policy_weight_decay"):
         finite_float(config[key], f"agent.{key}", strict=False)
-    if config["actor_init"] not in ("prior", "random"):
-        raise ValueError("agent.actor_init must be one of ('prior', 'random')")
+    for key, allowed in (
+        ("actor_init", ("prior", "random")),
+        ("critic_encoder", ("shared", "separate")),
+        ("critic_latent", ("linear", "normalized")),
+    ):
+        if config[key] not in allowed:
+            raise ValueError(f"agent.{key} must be one of {allowed}")
+    if config["critic_weight_decay"] is not None:
+        finite_float(
+            config["critic_weight_decay"], "agent.critic_weight_decay", strict=False
+        )
+    finite_float(
+        config["critic_latent_noise"], "agent.critic_latent_noise", strict=False
+    )
+    if config["critic_encoder"] == "shared" and (
+        config["critic_weight_decay"] is not None
+        or config["critic_latent"] != "linear"
+        or config["critic_latent_noise"] != 0
+    ):
+        raise ValueError(
+            "agent.critic_weight_decay, critic_latent and critic_latent_noise apply to critic_encoder=separate only"
+        )
+    if config["critic_latent_noise"] != 0 and config["critic_latent"] != "normalized":
+        raise ValueError(
+            "agent.critic_latent_noise needs critic_latent=normalized; an unnormalized latent can outgrow the noise"
+        )
     _validate_inputs(config["policy_inputs"], "policy_inputs")
 
 
@@ -298,6 +335,12 @@ LEGACY_AGENT_DEFAULTS = {
 }
 
 
+LEGACY_CVAE_DEFAULTS = {
+    "critic_encoder": "shared",
+    "critic_weight_decay": None,
+    "critic_latent": "linear",
+    "critic_latent_noise": 0.0,
+}
 LEGACY_EVALUATION_DEFAULTS = {"policy": "actor", "latent": "mean"}
 
 
@@ -309,6 +352,8 @@ def upgrade_saved_config(config):
     agent = config["agent"]
     if agent.get("method", "craft") == "craft":
         agent = {**LEGACY_AGENT_DEFAULTS, **agent}
+    else:
+        agent = {**LEGACY_CVAE_DEFAULTS, **agent}
     evaluation = {**LEGACY_EVALUATION_DEFAULTS, **config["evaluation"]}
     return {**config, "agent": agent, "evaluation": evaluation}
 
@@ -406,11 +451,12 @@ def validate_config(config):
         raise ValueError("task_ids must be unique")
     init = config["init"]
     modules = init["modules"]
-    allowed = (
-        ("representation", "prior", "actor")
-        if config["agent"]["method"] == "cvae"
-        else ("representation", "actor")
-    )
+    if config["agent"]["method"] == "craft":
+        allowed = ("representation", "actor")
+    elif config["agent"]["critic_encoder"] == "separate":
+        allowed = ("representation", "critic", "prior", "actor")
+    else:
+        allowed = ("representation", "prior", "actor")
     if (
         not modules
         or len(set(modules)) != len(modules)

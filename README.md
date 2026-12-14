@@ -66,6 +66,7 @@ CUDA_VISIBLE_DEVICES=1 JAX_PLATFORMS=cuda XLA_PYTHON_CLIENT_MEM_FRACTION=.25 \
 | `pointmaze_medium.yaml` | `pointmaze-medium-navigate-v0` | easy sanity task | 300k |
 | `cube_single_noisy.yaml` | `cube-single-noisy-v0` | main task | 1M |
 | `puzzle_3x3_noisy.yaml` | `puzzle-3x3-noisy-v0` | puzzle task | 1M |
+| `puzzle_3x3_noisy_separate.yaml` | `puzzle-3x3-noisy-v0` | separate-critic ablation (seed 0) | 1M |
 | `cube_double_play.yaml` | `cube-double-play-v0` | hard task | 1M |
 | `antmaze_{medium,large,giant}_navigate.yaml` | `antmaze-*-navigate-v0` | long-horizon locomotion (CRL-favourable) | 1M |
 | `humanoidmaze_{medium,large,giant}_navigate.yaml` | `humanoidmaze-*-navigate-v0` | high-dimensional locomotion (CRL-favourable) | 1M |
@@ -195,9 +196,22 @@ uv run python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
   --restore "$RUN_DIR/checkpoint.msgpack" evaluation.latent=sample
 ```
 
-Stages: `representation` (with the prior), `actor`, `joint`. With
+Ablation `agent.critic_encoder=separate`: the critic has its own encoder
+trained by CRL only; the CVAE (posterior + decoder) is trained by
+reconstruction + KL only; guidance re-encodes with the critic
+([decisions](docs/method.md#separate-critic-ablation)).
+
+```bash
+for config in puzzle_3x3_noisy puzzle_3x3_noisy_separate; do
+  CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda uv run --extra cuda craft \
+    --config configs/experiment/$config.yaml --name $config-s0
+done
+```
+
+Stages: `representation` (with the prior and a separate critic), `actor`, `joint`. With
 `actor_init: prior` the actor copies the prior before its first update.
-`init.modules` may also list `prior`; modules never transfer between methods.
+`init.modules` may also list `prior` (and `critic` when separate); modules
+never transfer between methods or critic-encoder modes.
 Decisions and sources: [method details](docs/method.md#cvae-baseline).
 
 ## Metrics
@@ -249,8 +263,8 @@ actor and balance rows:
 | | `cycle_mse_rel_val` | Re-encoding error of the actor mean / spread of `mu`, over active dimensions | large: decoder input unlike training |
 | | `sample_score_drop_val` | Score of the mean minus a sampled latent | large: success relies on the mode |
 | | `std_ratio_val` | std of pi / std of the prior | near 0: actor collapsed to a point |
-| balance | `grad_norm_{representation,prior,actor}_train` | Pre-clip gradient norms | spikes or clipping |
-| | `crl_to_rec_val`, `crl_to_kl_val` | Gradient ratios on the shared encoder | one term dominates |
+| balance | `grad_norm_{representation,prior,actor}_train` (`critic` when separate) | Pre-clip gradient norms | spikes or clipping |
+| | `crl_to_rec_val`, `crl_to_kl_val` (shared); `rec_to_kl_val` (separate) | Gradient ratios on the CVAE encoder | one term dominates |
 | | `q_to_kl_val` | Guidance vs alpha-weighted KL on the actor | one term dominates |
 
 `time/` holds per-step data wait and update time.
@@ -284,7 +298,7 @@ uv run python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
 
 Resume creates a new session under the original run; evaluation writes outside
 it. Original metadata/metrics remain immutable. Checkpoint **v6** stores every
-agent module and optimizer (CVAE: also prior, alpha and the actor-copied flag),
+agent module and optimizer (CVAE: also prior, alpha, the actor-copied flag and a separate critic),
 RNG, sampler and schedule state; older checkpoints are
 rejected. Code changes on resume require `--allow-code-change`. Data prefetch
 settings may change on resume. Ctrl-C saves the latest accepted update.

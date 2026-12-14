@@ -5,6 +5,9 @@ posterior q(z | s, A): the CRL token backbone with a Gaussian head per action
 prior p(z | s, g) and actor pi(z | s, g): GaussianPolicy, the same
   architecture (the actor may start from the prior's weights).
 decoder D(s, z): the CRAFT ChunkDecoder.
+`agent.critic_encoder: separate` splits the shared representation into a
+critic-free GaussianRepresentation (posterior + decoder) and a CRLCritic with
+its own encoder.
 """
 
 import jax
@@ -12,7 +15,7 @@ import jax.numpy as jnp
 from flax import nnx
 
 from craft.models.mlp import MLP
-from craft.models.representation import Representation
+from craft.models.representation import Representation, normalize_latent
 
 # Same range as SPiRL's Gaussian clamp (log_sigma in [-10, 2]), applied as a
 # smooth bound so the gradient never vanishes at the clamp; log_std is 0 at
@@ -38,11 +41,19 @@ class GaussianRepresentation(Representation):
 
     `latent(s, A)` (the critic's input and the re-encoding used by guidance)
     is mu_q; the KL to the prior, not a normalization, fixes its support.
+    `critic=False` keeps only the posterior and the decoder.
     """
 
-    def __init__(self, observation_dim, action_dim, config, *, rngs, batch_size):
+    def __init__(
+        self, observation_dim, action_dim, config, *, rngs, batch_size, critic=True
+    ):
         super().__init__(
-            observation_dim, action_dim, config, rngs=rngs, batch_size=batch_size
+            observation_dim,
+            action_dim,
+            config,
+            rngs=rngs,
+            batch_size=batch_size,
+            critic=critic,
         )
         # Small init: log_std starts near 0 (std 1) for every token.
         self.log_std_projection = nnx.Linear(
@@ -61,6 +72,31 @@ class GaussianRepresentation(Representation):
 
     def latent(self, states, actions):
         return self.posterior(states, actions)[0]
+
+
+class CRLCritic(Representation):
+    """Decoder-free CRL critic with its own encoder (separate-critic ablation).
+
+    Same critic path as the shared model, backbone -> linear latent -> head,
+    with a deterministic latent (no posterior noise), so only weight sharing
+    differs. `critic_latent: normalized` adds CRAFT's parameter-free LayerNorm
+    per action token, which bounds the latent scale.
+    """
+
+    def __init__(self, observation_dim, action_dim, config, *, rngs, batch_size):
+        super().__init__(
+            observation_dim,
+            action_dim,
+            config,
+            rngs=rngs,
+            batch_size=batch_size,
+            decoder=False,
+        )
+        self.normalized = config["critic_latent"] == "normalized"
+
+    def latent(self, states, actions):
+        z = self.latent_projection(self.backbone(states, actions)[:, 1:])
+        return normalize_latent(z) if self.normalized else z
 
 
 class GaussianPolicy(nnx.Module):

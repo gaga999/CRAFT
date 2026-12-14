@@ -209,6 +209,43 @@ Shipped configs share every CVAE setting except `kl_weight`. CRAFT's per-task
 including inactive ones, so raising `kl_weight` (fewer active dimensions)
 widens the actor's budget per active dimension.
 
+### Separate-critic ablation
+
+`agent.critic_encoder: separate` asks whether sharing the encoder helps: the
+critic gets its own encoder trained by CRL only, and the CVAE is trained by
+reconstruction and KL only. Guidance re-encodes the decoded chunk with the
+critic's encoder.
+
+| Choice | Decision | Rationale |
+| --- | --- | --- |
+| Critic architecture | The shared model's critic path with its own weights: backbone -> linear latent (deterministic, no LayerNorm) -> head, plus goal encoder | Only weight sharing and gradient flow change. Cost: one more action backbone (more parameters and compute) |
+| Optimizers | Separate AdamW per module, same `learning_rate`, `weight_decay`, `max_grad_norm` | One optimizer over both would couple them through the global-norm clip |
+| `kl_weight` | Unchanged per task | Unvalidated: without CRL the latent is shaped by rec and KL alone, so the same weight may give a different rate. Check `latent/kl_val`, `latent/active_fraction_val` against the shared run before comparing success |
+| Policy features | `policy_inputs` read the critic | The CVAE no longer has state or goal encoders; shipped configs use none |
+
+Compare against shared runs with the same seed and config; the shared
+`balance/crl_to_rec_val` and `crl_to_kl_val` become `balance/rec_to_kl_val`.
+
+Puzzle-3x3 (1M steps, 50 evaluation episodes; final success, mean of the
+last three evaluations in parentheses):
+
+| Seed | shared | separate (`puzzle_3x3_noisy_separate.yaml`) |
+| --- | --- | --- |
+| 0 | 0.94 (0.90) | 0.96 (0.93) |
+| 1 | 0.94 (0.95) | 0.76 (0.74) |
+| 2 | 0.62 at 800k (stopped) | 0.64 (0.71) |
+
+Separate learns slower (0.42-0.44 at 300k on all seeds vs 0.76-0.82 shared)
+and is less consistent; shared also plateaus on seed 2. The BC prior scores 0
+in both modes, so success comes from guidance. Separate-critic options tried
+on seed 0 (and the first two also on seeds 1-2) without a success gain, each
+within evaluation noise or slower: `critic_weight_decay` 0.1/0.3,
+`critic_latent: normalized`, `critic_latent_noise` 0.2/0.5, `target_kl`
+0.25/1.0/2.0 (2.0 leaves the decoder's support), `kl_weight` 0.003/0.03
+(0.03 led at 100-200k, not run to 1M). Decay and noise lower the separate
+critic's validation loss and action-to-state effect to shared levels, so those
+metrics do not explain the gap.
+
 Read order for a failed run: `critic/auc_<k>_val`; `latent/active_fraction_val`,
 `decoder/rec_to_shuffled_val` (collapse); `latent/kl_val` with `latent/posterior_std_val` (rate); `prior/kl_val`; `actor/kl_train`
 vs `target_kl` with `actor/alpha_train`; `actor/score_gain_val` vs

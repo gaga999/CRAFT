@@ -56,7 +56,19 @@ class ChunkDecoder(nnx.Module):
 
 
 class Representation(nnx.Module):
-    def __init__(self, observation_dim, action_dim, config, *, rngs, batch_size):
+    def __init__(
+        self,
+        observation_dim,
+        action_dim,
+        config,
+        *,
+        rngs,
+        batch_size,
+        critic=True,
+        decoder=True,
+    ):
+        """`critic` / `decoder` False omit those parts (CVAE separate-critic
+        ablation: one module per objective); their methods then fail."""
         h, z, d = (config[k] for k in ("chunk_length", "latent_dim", "embedding_dim"))
         w = config["action_encoder_width"]
         self.backbone = TokenBackbone(
@@ -69,42 +81,45 @@ class Representation(nnx.Module):
             rngs=rngs,
         )
         self.latent_projection = nnx.Linear(w, z, rngs=rngs)
-        sw = config["state_encoder_width"]
-        self.state_encoder = MLP(
-            observation_dim,
-            (sw,) * config["state_encoder_depth"],
-            sw,
-            layer_norm=True,
-            rngs=rngs,
-        )
-        # Nonlinear fuse over [flatten(z); e_s].
-        self.head = MLP(
-            h * z + sw, (config["head_width"],) * config["head_depth"], d, rngs=rngs
-        )
-        self.goal_encoder = MLP(
-            observation_dim,
-            (config["goal_encoder_width"],) * config["goal_encoder_depth"],
-            d,
-            layer_norm=True,
-            rngs=rngs,
-        )
-        self.decoder = ChunkDecoder(observation_dim, action_dim, config, rngs=rngs)
-        self.similarity = config["similarity"]
-        if self.similarity == "cosine":
-            self.log_scale = nnx.Param(jnp.log(jnp.array(10.0, jnp.float32)))
-            # Upper bound on the temperature; above it log_scale gets no gradient.
-            self.max_log_scale = math.log(config["max_scale"])
-        else:
-            # Reference CRL scaling: the norms carry confidence; no temperature.
-            self.dot_scale = 1 / math.sqrt(d)
-        # Optimal binary-NCE logit offset for 1 positive : B-1 negatives;
-        # balanced binary NCE and InfoNCE start centered at 0.
-        bias_init = (
-            -jnp.log(jnp.array(batch_size - 1.0, jnp.float32))
-            if config["contrastive_loss"] == "binary_nce"
-            else jnp.array(0.0, jnp.float32)
-        )
-        self.bias = nnx.Param(bias_init)
+        if critic:
+            sw = config["state_encoder_width"]
+            self.state_encoder = MLP(
+                observation_dim,
+                (sw,) * config["state_encoder_depth"],
+                sw,
+                layer_norm=True,
+                rngs=rngs,
+            )
+            # Nonlinear fuse over [flatten(z); e_s].
+            self.head = MLP(
+                h * z + sw, (config["head_width"],) * config["head_depth"], d, rngs=rngs
+            )
+            self.goal_encoder = MLP(
+                observation_dim,
+                (config["goal_encoder_width"],) * config["goal_encoder_depth"],
+                d,
+                layer_norm=True,
+                rngs=rngs,
+            )
+        if decoder:
+            self.decoder = ChunkDecoder(observation_dim, action_dim, config, rngs=rngs)
+        if critic:
+            self.similarity = config["similarity"]
+            if self.similarity == "cosine":
+                self.log_scale = nnx.Param(jnp.log(jnp.array(10.0, jnp.float32)))
+                # Upper bound on the temperature; above it log_scale gets no gradient.
+                self.max_log_scale = math.log(config["max_scale"])
+            else:
+                # Reference CRL scaling: the norms carry confidence; no temperature.
+                self.dot_scale = 1 / math.sqrt(d)
+            # Optimal binary-NCE logit offset for 1 positive : B-1 negatives;
+            # balanced binary NCE and InfoNCE start centered at 0.
+            bias_init = (
+                -jnp.log(jnp.array(batch_size - 1.0, jnp.float32))
+                if config["contrastive_loss"] == "binary_nce"
+                else jnp.array(0.0, jnp.float32)
+            )
+            self.bias = nnx.Param(bias_init)
 
     def _embedding(self, raw):
         return unit(raw) if self.similarity == "cosine" else raw

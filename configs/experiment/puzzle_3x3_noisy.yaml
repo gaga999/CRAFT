@@ -3,6 +3,13 @@ seed: 0
 output_dir: runs/puzzle_3x3_noisy
 agent:
   method: cvae
+  # critic_encoder: shared | separate (ablation: own CRL encoder; CVAE trained by rec + KL only).
+  critic_encoder: shared
+  # Separate critic only: critic_weight_decay (null: weight_decay); critic_latent: linear | normalized;
+  # critic_latent_noise: training noise on the normalized critic latent (0: off).
+  critic_weight_decay: null
+  critic_latent: linear
+  critic_latent_noise: 0.0
   chunk_length: 5
   # Representation capacity, per component.
   action_encoder_width: 128

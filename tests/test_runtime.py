@@ -55,6 +55,7 @@ class ConfigTests(unittest.TestCase):
                 "humanoidmaze_medium_navigate",
                 "pointmaze_medium",
                 "puzzle_3x3_noisy",
+                "puzzle_3x3_noisy_separate",
                 "smoke",
             ],
         )
@@ -74,6 +75,11 @@ class ConfigTests(unittest.TestCase):
             agent = config["agent"]
             manipulation = path.stem.startswith(("cube", "puzzle"))
             self.assertEqual(agent["kl_weight"], 0.01 if manipulation else 0.1)
+            # Only the dedicated ablation config uses the separate critic.
+            self.assertEqual(
+                agent["critic_encoder"],
+                "separate" if path.stem.endswith("_separate") else "shared",
+            )
             self.assertEqual(
                 (
                     agent["method"],

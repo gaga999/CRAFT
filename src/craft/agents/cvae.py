@@ -7,14 +7,22 @@ Model (all latents [B,H,Z], one Gaussian per action token):
   actor     pi(z | s, g) guided policy, regularized toward the prior
   decoder   D(s, z)
 
+`critic_encoder: separate` (ablation) gives the critic its own encoder
+(CRLCritic: backbone -> linear latent -> head, goal encoder); the CVAE
+(posterior + decoder) then has no critic parts.
+
 Gradient ownership (all gradients of one step use pre-update parameters):
 - representation (AdamW, kernels decayed): CRL on phi(mu_q) +
   reconstruction_weight * MSE(D(s, z ~ q), A) + kl_weight * KL(q || N(0, I)).
   As in SPiRL, the fixed N(0, I) sets the latent scale and bottleneck; the
-  learned prior never moves the encoder.
+  learned prior never moves the encoder. With a separate critic the CRL term
+  moves to:
+- critic (separate only; own AdamW and clip, same settings): CRL on its own
+  latent. Guidance and policy features then read this critic.
 - prior: KL(sg q || p). No critic signal ever reaches the prior.
-- actor: -score(s, mu_q(s, D(s, z ~ pi)), g) / sg(mean|score|)
-  + sg(alpha) * KL(pi || sg p).
+- actor: -score(s, latent(s, D(s, z ~ pi)), g) / sg(mean|score|)
+  + sg(alpha) * KL(pi || sg p), latent being the critic's encoder (mu_q
+  when shared).
 - alpha (log-parameterized): alpha * sg(target_kl - KL(pi || p)), SPiRL's
   dual update toward a target divergence.
 KLs are analytic, averaged over the H*Z latent dimensions and the batch, so
@@ -37,8 +45,13 @@ from craft.agents.common import FiniteUpdates, all_finite, optimizer
 from craft.losses.contrastive import contrastive_loss, pairwise_auc
 from craft.losses.kl import gaussian_kl
 from craft.losses.reconstruction import reconstruction_mse
-from craft.models.cvae import GaussianPolicy, GaussianRepresentation, sample
-from craft.models.representation import condition_dim
+from craft.models.cvae import (
+    CRLCritic,
+    GaussianPolicy,
+    GaussianRepresentation,
+    sample,
+)
+from craft.models.representation import condition_dim, normalize_latent
 from craft.policies.chunk import actor_condition
 
 STAGES = ("representation", "actor", "joint")
@@ -69,9 +82,19 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
     STAGES = STAGES
 
     def __init__(self, observation_dim, action_dim, config, *, rngs, batch_size):
+        self.separate_critic = config["critic_encoder"] == "separate"
         self.representation = GaussianRepresentation(
-            observation_dim, action_dim, config, rngs=rngs, batch_size=batch_size
+            observation_dim,
+            action_dim,
+            config,
+            rngs=rngs,
+            batch_size=batch_size,
+            critic=not self.separate_critic,
         )
+        if self.separate_critic:
+            self.critic = CRLCritic(
+                observation_dim, action_dim, config, rngs=rngs, batch_size=batch_size
+            )
         self.policy_inputs = tuple(config["policy_inputs"])
         width = condition_dim(config, self.policy_inputs)
         self.prior = GaussianPolicy(observation_dim, width, config, rngs=rngs)
@@ -81,6 +104,15 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         self.representation_optimizer = optimizer(
             self.representation, config["learning_rate"], config["weight_decay"], clip
         )
+        if self.separate_critic:
+            # Own clip: a joint global-norm clip would couple the two objectives.
+            decay = config["critic_weight_decay"]
+            self.critic_optimizer = optimizer(
+                self.critic,
+                config["learning_rate"],
+                config["weight_decay"] if decay is None else decay,
+                clip,
+            )
         self.prior_optimizer = optimizer(
             self.prior,
             config["prior_learning_rate"],
@@ -105,6 +137,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         self.contrastive_symmetric = config["contrastive_symmetric"]
         self.reconstruction_weight = config["reconstruction_weight"]
         self.kl_weight = config["kl_weight"]
+        self.critic_latent_noise = config["critic_latent_noise"]
         self.target_kl = config["target_kl"]
         self.rngs = rngs
         self.step = nnx.Variable(jnp.array(0, jnp.int32))
@@ -122,36 +155,51 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
 
     # Objectives -----------------------------------------------------------
 
-    def condition(self, states, goals):
-        return actor_condition(self.representation, states, goals, self.policy_inputs)
+    def critic_model(self):
+        """The module that scores chunks: the separate critic or the shared one."""
+        return self.critic if self.separate_critic else self.representation
 
-    def representation_terms(self, rep, batch, key):
-        """Unweighted CRL, reconstruction and KL(q || N(0, I))."""
-        s, a = batch["observations"], batch["action_chunks"]
-        q = rep.posterior(s, a)
-        phi = rep.embed(q[0], rep.state_features(s))
-        crl = contrastive_loss(
-            rep.logits(phi, rep.goal(batch["value_goals"]), pairwise=True),
+    def condition(self, states, goals):
+        return actor_condition(self.critic_model(), states, goals, self.policy_inputs)
+
+    def crl_loss(self, critic, batch, latent):
+        phi = critic.embed(latent, critic.state_features(batch["observations"]))
+        return contrastive_loss(
+            critic.logits(phi, critic.goal(batch["value_goals"]), pairwise=True),
             self.contrastive_loss,
             symmetric=self.contrastive_symmetric,
         )
-        rec = reconstruction_mse(rep.decode(s, sample(q, key)), a)
-        kl = standard_kl(q).mean()
-        return {"crl": crl, "rec": rec, "kl": kl}, q
+
+    def representation_terms(self, rep, batch, key):
+        """Unweighted reconstruction, KL(q || N(0, I)) and, if shared, CRL."""
+        s, a = batch["observations"], batch["action_chunks"]
+        q = rep.posterior(s, a)
+        terms = {} if self.separate_critic else {"crl": self.crl_loss(rep, batch, q[0])}
+        terms["rec"] = reconstruction_mse(rep.decode(s, sample(q, key)), a)
+        terms["kl"] = standard_kl(q).mean()
+        return terms, q
 
     def representation_objective(self, rep, batch, key):
         terms, q = self.representation_terms(rep, batch, key)
-        loss = (
-            terms["crl"]
-            + self.reconstruction_weight * terms["rec"]
-            + self.kl_weight * terms["kl"]
-        )
+        loss = self.reconstruction_weight * terms["rec"] + self.kl_weight * terms["kl"]
+        if not self.separate_critic:
+            loss = terms["crl"] + loss
         return loss, (terms, q)
+
+    def critic_objective(self, critic, batch, key=None):
+        """Separate critic: CRL on its own latent, perturbed when
+        `critic_latent_noise` > 0 (normalized latent, re-normalized)."""
+        z = critic.latent(batch["observations"], batch["action_chunks"])
+        if self.critic_latent_noise > 0:
+            noise = jax.random.normal(key, z.shape, z.dtype)
+            z = normalize_latent(z + self.critic_latent_noise * noise)
+        return self.crl_loss(critic, batch, z)
 
     def guided_score(self, states, z, goals):
         """Critic score of the chunk z executes, re-encoded under the true state."""
-        rep = self.representation
-        return rep.score(states, rep.latent(states, rep.decode(states, z)), goals)
+        critic = self.critic_model()
+        actions = self.representation.decode(states, z)
+        return critic.score(states, critic.latent(states, actions), goals)
 
     def actor_terms(self, actor, states, goals, condition, prior, key):
         """Normalized guidance loss and per-sample KL(pi || prior) [B]."""
@@ -184,6 +232,16 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             prior_kl, grads["prior"] = nnx.value_and_grad(
                 lambda m: mean_kl(q, m(s, goals, condition)).mean()
             )(self.prior)
+            if self.separate_critic:
+                noise_key = (
+                    self.rngs.updates() if self.critic_latent_noise > 0 else None
+                )
+                terms["crl"], grads["critic"] = nnx.value_and_grad(
+                    lambda m: self.critic_objective(m, batch, noise_key)
+                )(self.critic)
+                metrics["balance/grad_norm_critic_train"] = optax.tree.norm(
+                    grads["critic"]
+                )
             metrics.update(
                 {
                     "critic/loss_train": terms["crl"],
@@ -196,8 +254,9 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                     "balance/grad_norm_prior_train": optax.tree.norm(grads["prior"]),
                 }
             )
-            if rep.similarity == "cosine":
-                metrics["critic/scale_train"] = rep.temperature()
+            critic = self.critic_model()
+            if critic.similarity == "cosine":
+                metrics["critic/scale_train"] = critic.temperature()
         if stage != "representation":
             key = self.rngs.updates()
             alpha = self.alpha()
@@ -214,7 +273,8 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             grads["alpha"] = nnx.grad(lambda m: m() * sg(self.target_kl - kl))(
                 self.alpha
             )
-            data_score = rep.score(s, rep.latent(s, a), goals)
+            critic = self.critic_model()
+            data_score = critic.score(s, critic.latent(s, a), goals)
             metrics.update(
                 {
                     "actor/q_loss_train": q_loss,
@@ -259,13 +319,22 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             raise ValueError("policy source must be actor|prior, latent mean|sample")
         rep_graph, rep_state = nnx.split(self.representation)
         policy_graph, policy_state = nnx.split(getattr(self, source))
-        act = _compiled_act(rep_graph, policy_graph, self.policy_inputs, latent)
+        # Policy features come from the separate critic only when it has them.
+        features_graph, features_state = (
+            nnx.split(self.critic)
+            if self.separate_critic and self.policy_inputs
+            else (None, None)
+        )
+        act = _compiled_act(
+            rep_graph, features_graph, policy_graph, self.policy_inputs, latent
+        )
 
         def policy(observations, goals, key=None):
             if latent == "sample" and key is None:
                 raise ValueError("Sampled latents need a key")
             return act(
                 rep_state,
+                features_state,
                 policy_state,
                 observations,
                 goals,
@@ -284,9 +353,10 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         prior / actor: real gain over data under the critic, distance from
           data actions, goal use; actor also: off the encoder's image,
           sampled-vs-mean execution, spread relative to the prior.
-        balance: gradient ratios of the representation's and actor's terms.
+        balance: gradient ratios of the representation's and actor's terms
+          (separate critic: rec vs KL, as CRL no longer shares the encoder).
         """
-        rep = self.representation
+        rep, critic = self.representation, self.critic_model()
         s, a = batch["observations"], batch["action_chunks"]
         goals = batch["actor_goals"]
         roll = partial(jnp.roll, shift=1, axis=0)
@@ -295,20 +365,22 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         prior = self.prior(s, goals, condition)
         pi = self.actor(s, goals, condition)
         q = rep.posterior(s, a)
-        mu, es = q[0], rep.state_features(s)
-        phi = rep.embed(mu, es)
-        logits = rep.logits(phi, rep.goal(batch["value_goals"]), pairwise=True)
+        mu = q[0]
+        critic_latent, es = critic.latent(s, a), critic.state_features(s)
+        phi = critic.embed(critic_latent, es)
+        logits = critic.logits(phi, critic.goal(batch["value_goals"]), pairwise=True)
         action_effect = jnp.linalg.norm(
-            phi - rep.embed(rep.latent(s, roll(a)), es), axis=-1
+            phi - critic.embed(critic.latent(s, roll(a)), es), axis=-1
         ).mean()
         state_effect = jnp.linalg.norm(
-            phi - rep.embed(rep.latent(roll(s), a), rep.state_features(roll(s))),
+            phi
+            - critic.embed(critic.latent(roll(s), a), critic.state_features(roll(s))),
             axis=-1,
         ).mean()
         action_variance = a.reshape(-1, a.shape[-1]).var(0).mean() + 1e-8
         latent_variance = mu.var(0)  # [H, Z] spread of mu_q across samples
         rec = reconstruction_mse(rep.decode(s, mu), a)
-        data_score = rep.score(s, mu, goals)
+        data_score = critic.score(s, critic_latent, goals)
 
         def policy_metrics(module, distribution):
             mean = distribution[0]
@@ -341,9 +413,16 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             grad = nnx.grad(f)(rep)
             return optax.tree.norm((grad["backbone"], grad["latent_projection"]))
 
-        crl_grad = rep_grad("crl", 1.0)
         rec_grad = rep_grad("rec", self.reconstruction_weight)
         kl_grad = rep_grad("kl", self.kl_weight)
+        if self.separate_critic:
+            balance = {"balance/rec_to_kl": rec_grad / (kl_grad + 1e-8)}
+        else:
+            crl_grad = rep_grad("crl", 1.0)
+            balance = {
+                "balance/crl_to_rec": crl_grad / (rec_grad + 1e-8),
+                "balance/crl_to_kl": crl_grad / (kl_grad + 1e-8),
+            }
         alpha = self.alpha()
 
         def actor_grad(term):
@@ -370,24 +449,21 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             "prior/kl": mean_kl(q, prior).mean(),
             # Over active dimensions only: the decoder ignores inactive ones,
             # whose near-zero spread would otherwise inflate the ratio.
-            "actor/cycle_mse_rel": (
-                jnp.square(cycle - pi[0]).mean(0) * active
-            ).sum()
+            "actor/cycle_mse_rel": (jnp.square(cycle - pi[0]).mean(0) * active).sum()
             / ((latent_variance * active).sum() + 1e-8),
             "actor/sample_score_drop": (
                 self.guided_score(s, pi[0], goals) - sampled_score
             ).mean(),
             "actor/std_ratio": (jnp.exp(pi[1]) / jnp.exp(prior[1])).mean(),
-            "balance/crl_to_rec": crl_grad / (rec_grad + 1e-8),
-            "balance/crl_to_kl": crl_grad / (kl_grad + 1e-8),
+            **balance,
             "balance/q_to_kl": actor_grad("q") / (actor_grad("kl") + 1e-8),
         }
         metrics.update({f"prior/{k}": v for k, v in prior_info.items()})
         metrics.update({f"actor/{k}": v for k, v in actor_info.items()})
         for offset, horizon in horizon_batches.items():
-            horizon_logits = rep.logits(
-                rep.phi(horizon["observations"], horizon["action_chunks"]),
-                rep.goal(horizon["value_goals"]),
+            horizon_logits = critic.logits(
+                critic.phi(horizon["observations"], horizon["action_chunks"]),
+                critic.goal(horizon["value_goals"]),
                 pairwise=True,
             )
             metrics[f"critic/auc_{offset}"] = pairwise_auc(horizon_logits)
@@ -395,30 +471,37 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
 
 
 @lru_cache(maxsize=8)
-def _compiled_act(rep_graph, policy_graph, inputs, latent):
+def _compiled_act(rep_graph, features_graph, policy_graph, inputs, latent):
     # Graphs are bound once per policy snapshot: as static arguments they
     # would be rehashed on every rollout step (~0.9 ms per call).
-    return jax.jit(partial(_act, rep_graph, policy_graph, inputs, latent))
+    return jax.jit(
+        partial(_act, rep_graph, features_graph, policy_graph, inputs, latent)
+    )
 
 
 def _act(
     rep_graph,
+    features_graph,
     policy_graph,
     inputs,
     latent,
     rep_state,
+    features_state,
     policy_state,
     observations,
     goals,
     key,
 ):
     rep = nnx.merge(rep_graph, rep_state)
+    features = (
+        rep if features_graph is None else nnx.merge(features_graph, features_state)
+    )
     module = nnx.merge(policy_graph, policy_state)
     single = observations.ndim == 1
     if single:
         observations, goals = observations[None], goals[None]
     distribution = module(
-        observations, goals, actor_condition(rep, observations, goals, inputs)
+        observations, goals, actor_condition(features, observations, goals, inputs)
     )
     z = distribution[0] if latent == "mean" else sample(distribution, key)
     actions = rep.decode(observations, z)

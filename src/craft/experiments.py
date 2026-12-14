@@ -178,6 +178,13 @@ def run_experiment(
                     f"init.checkpoint is a {source_agent['method']!r} run but agent.method is {config['agent']['method']!r}; their modules differ"
                 )
             if (
+                config["agent"]["method"] == "cvae"
+                and source_agent["critic_encoder"] != config["agent"]["critic_encoder"]
+            ):
+                raise ValueError(
+                    f"init.checkpoint has critic_encoder {source_agent['critic_encoder']!r} but agent.critic_encoder is {config['agent']['critic_encoder']!r}; their modules differ"
+                )
+            if (
                 config["agent"]["method"] == "craft"
                 and "actor" in config["init"]["modules"]
                 and source_agent["actor_output"] != config["agent"]["actor_output"]

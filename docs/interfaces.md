@@ -48,5 +48,12 @@
   trains representation and prior; `actor` trains actor and alpha; `joint`
   all. Training randomness: one posterior draw (representation stages) and
   one actor draw (actor stages) per step from `updates`.
+- `critic_encoder: separate` (ablation): the representation keeps only
+  `posterior` and `decode`; a `critic` module (own backbone, linear latent
+  without LayerNorm, head, goal encoder) supplies `phi`, `score`, policy
+  features and guidance re-encoding. Its optimizer (same lr, decay and clip)
+  takes CRL alone; the representation optimizer takes rec + KL alone. Stages,
+  RNG draws and the prior are unchanged; `init.modules` may list `critic`,
+  and modules never transfer between the two modes.
 - `actor_initialized` (checkpointed) records the one-time prior-to-actor copy;
   `init.modules` containing `actor` sets it.
