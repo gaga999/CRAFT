@@ -18,6 +18,12 @@
   tanh, is guided by `score(s, latent(s, A_hat), g)`, regresses dataset chunks,
   and inference is `actor(s, g, condition)`; the decoder is still trained but
   never on the actor's path. Only the actor's last layer shape differs.
+  `bc_space` moves BC to the other space without changing guidance or
+  inference: `latent` regresses `z_hat` or `latent(s, A_hat)` on `sg(z)`,
+  `action` regresses the executed chunk on the dataset chunk;
+  `bc_normalization: variance` divides it by the batch data variance of its
+  target. `guidance: none` leaves the critic term out of the actor loss; the
+  score is computed under stop-gradient for metrics only.
 - Ownership: CRL updates encoder, state/goal encoders, head, `t`, `b`;
   reconstruction updates encoder and decoder; actor loss updates only the actor.
   All gradients of one step use pre-update parameters; `joint` equals the

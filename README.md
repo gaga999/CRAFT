@@ -91,6 +91,7 @@ actor loss: -score(s, E(s, A_hat), g) / sg(mean|score|) + bc_weight * mean_i w_i
 actor_output: action   (ablation; representation and decoder training unchanged)
 actor: (s, g[, sg psi(g), sg e_s(s)]) -> MLP -> tanh -> A_hat [H, A]
 actor loss: -score(s, E(s, A_hat), g) / sg(mean|score|) + bc_weight * mean_i w_i |A_hat_i - A_i|^2
+bc_space: BC in the other space instead: |D(s, z_hat) - A|^2 or |E(s, A_hat) - sg(z)|^2
 ```
 
 `score` is the logit without `b`, computed with the true state. With the default
@@ -111,7 +112,10 @@ features. See [contracts](docs/interfaces.md) and [method decisions](docs/method
 | `contrastive_loss` | `balanced_binary_nce` (default), `binary_nce`, `infonce` | Critic objective. Balanced: `0.5 * (mean positive + mean negative)` sigmoid loss, bias initialized at 0. `binary_nce` sums the B-1 negatives per anchor (bias `-log(B-1)`); runs saved before this option load as `binary_nce` |
 | `contrastive_symmetric` | `false` (default), `true` | Also apply the loss over goals (logits transposed) and average |
 | `actor_inputs` | subset of `goal_embedding`, `state_embedding` | Extra detached actor inputs `psi(g)` and `e_s(s)` |
-| `actor_output` | `latent` (default), `action` | Actor generates `z_hat` for the decoder, or the tanh action chunk directly (BC on dataset chunks; requires `guidance: reencoded`). See [actor-output ablation](#actor-output-ablation) |
+| `guidance` | `reencoded` (default), `latent`, `none` | Critic term: score of the re-encoded executed chunk, of `z_hat` itself (exploitable ablation), or none (BC only; the score is a metric under stop-gradient; needs `bc_weighting: none`) |
+| `actor_output` | `latent` (default), `action` | Actor generates `z_hat` for the decoder, or the tanh action chunk directly (BC on dataset chunks; not with `guidance: latent`). See [actor-output ablation](#actor-output-ablation) |
+| `bc_space` | `output` (default), `action`, `latent` | BC on the executed chunk vs the dataset chunk (`action`), or on the actor latent (`z_hat`, or `E(s, A_hat)` for the action output) vs the dataset latent (`latent`); `output` is the actor's own space. See [BC-space ablation](#actor-bc-2x2-ablation) |
+| `bc_normalization` | `none` (default), `variance` | Divide BC by the batch data variance of its target space, so `bc_weight` means the same in both spaces |
 | `bc_weighting` | `none` (default), `advantage` | Per-sample BC weight `w = min(exp(advantage_beta * A), advantage_max_weight)`, `A = (score(s, z_data, g) - baseline) / sg(mean abs score)` |
 | `advantage_baseline` | `actor` (default), `batch` | `actor`: the actor's own guided score per sample. `batch`: the batch-mean dataset score, which mixes states and goals and so also favours easy goals |
 
@@ -151,22 +155,33 @@ for output in latent action; do
     --name actor-$output-s0 seed=0 agent.actor_output=$output \
     output_dir=runs/cube_single_noisy-actor_$output-s0
 done
-# Strict control: both actors on ONE frozen representation.
-REP="runs/<joint-run>/checkpoint.msgpack"
-for output in latent action; do
-  CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda uv run --extra cuda craft \
-    --config configs/experiment/cube_single_noisy.yaml \
-    --name frozen-actor-$output agent.actor_output=$output \
-    output_dir=runs/cube_single_noisy-frozen_actor_$output \
-    init.checkpoint="$REP" "init.modules=[representation]" \
-    "train.stages=[{name: actor, steps: 300000}]"
-done
 ```
+
+The strict control, both actors on one frozen representation, is the
+[2x2 ablation](#actor-bc-2x2-ablation) (cells A and D).
 
 Compare `evaluation/overall_success`, `actor/score_gain_val`,
 `actor/action_mse_rel_val`, `actor/goal_sensitivity_val` and
 `balance/q_to_bc_val`; `actor/bc_train` is in latent units for one mode and
-action units for the other.
+action units for the other (`actor/bc_action_*` and `actor/bc_latent_*` are
+both logged in every mode).
+
+## Actor BC 2x2 ablation
+
+A small check that crosses `actor_output` (action | latent) with `bc_space`
+(action | latent). All four cells (A-D) share one frozen pretrained
+representation and train a fresh actor each
+([config](configs/ablation/cube_single_noisy_actor_bc.yaml),
+[design](docs/method.md#actor-bc-2x2-ablation)).
+
+```bash
+uv run --extra cuda python scripts/actor_bc_2x2.py launch --gpus 0 1 2 3
+uv run python scripts/actor_bc_2x2.py summarize
+```
+
+Pass extra overrides after `--`, and use `--tag` to give each sweep its own
+run names, e.g. BC only: `--tag bconly -- agent.guidance=none`. Run
+`scripts/actor_bc_2x2.py {launch,summarize} --help` for the other flags.
 
 ## CVAE baseline
 
@@ -250,10 +265,12 @@ validation split, clean latents, computed at each log step).
 | | `score_data_val` | Level of dataset scores | reference for the two above |
 | | `exploit_gap_val` (latent output) | Latent scored above its executed chunk | large: latent exploitation |
 | | `action_mse_rel_val` | Actor-vs-data action MSE / data action variance | > 1: out of distribution |
+| | `bc_action_*`, `bc_latent_*` | Raw MSE of the executed chunk vs data chunk, and of the actor latent vs data latent (both in every mode) | |
 | | `latent_mse_val`, `cycle_mse_val` (latent output) | Distance from data latents; off the encoder's image | cycle large: decoder input unlike training |
 | | `goal_sensitivity_val` | Action change when goals are swapped / data variance | near 0: actor ignores the goal |
 | | `advantage_train`, `weight_mean_*`, `weight_clipped_*` (advantage BC) | Weight distribution | most weights clipped or all near 1 |
 | balance | `grad_norm_representation_train`, `grad_norm_actor_train` | Pre-clip gradient norms | spikes or clipping |
+| | `grad_norm_q_val`, `grad_norm_bc_val` | Actor gradient norm of the critic term and of the weighted BC term | |
 | | `crl_to_rec_val`, `q_to_bc_val` | Gradient ratio of each optimizer's two terms | one term dominates |
 | evaluation | `<task>/success`, `overall_success` | Task success | |
 

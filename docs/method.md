@@ -106,6 +106,31 @@ at 0.1 decoded actions leave the data (MSE above the data variance), where the
 critic is itself out of distribution. `bc_weight = 1` is the default for all
 tasks. Success under these settings is not yet measured.
 
+## Actor-output ablation
+
+The paired joint runs (`actor_output` latent vs action) differ in more than the
+output space: BC space, BC strength (raw-MSE `bc_weight = 1` was 2.1x stronger in
+latent space relative to the data variance), representation, and actor depth.
+
+### Actor BC 2x2 ablation
+
+A small follow-up: cells A-D cross `actor_output` with `bc_space` on one frozen
+pretrained representation (`init.modules=[representation]`, actor stage only);
+actor size, optimizer, critic term and evaluation episodes are shared
+([commands](../README.md#actor-bc-2x2-ablation)).
+
+- **BC is variance-normalized** (`bc_normalization: variance`, `bc_weight = 1`),
+  so BC strength means the same in both spaces; cell D keeps the original latent
+  run's effective weight.
+- **Gradients are not equalized**: action-space BC pushes the actor 2.3-2.9x
+  harder per unit loss at initialization. Rerunning A and C at `bc_weight = 0.4`
+  matches the initial gradient norms; trust a BC-space effect only if both
+  calibrations agree.
+- **Controls:** BC only (`guidance: none`) and Q only (`bc_weight: 0`, cells A
+  and D), compared at matched steps with `summarize --max-step`.
+
+Unvalidated: the 500k-step budget and generality beyond one representation.
+
 ## Other settings
 
 - `latent_dim`: 8 for 5-D arm actions (6 free dimensions per token), 4 for 2-D
