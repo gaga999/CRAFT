@@ -34,8 +34,15 @@ class AgentConfig:
     actor_depth: int = 3
     actor_inputs: list[str] = field(default_factory=list)
     actor_output: str = "latent"
+    # Critic term: "reencoded" (score of the executed chunk), "latent" (score of
+    # z_hat) or "none" (BC only; the score is computed for metrics only).
     guidance: str = "reencoded"
     bc_weight: float = 1.0
+    # BC space: "output" (the actor's own), "action" (executed chunk vs data
+    # chunk) or "latent" (actor latent z_hat or E(s, A_hat) vs data latent).
+    bc_space: str = "output"
+    # "variance": divide BC by the batch data variance of its target space.
+    bc_normalization: str = "none"
     bc_weighting: str = "none"
     advantage_beta: float = 1.0
     advantage_max_weight: float = 100.0
@@ -373,7 +380,9 @@ def _validate_craft(config):
     )
     choices = {
         "actor_output": ("latent", "action"),
-        "guidance": ("reencoded", "latent"),
+        "guidance": ("reencoded", "latent", "none"),
+        "bc_space": ("output", "action", "latent"),
+        "bc_normalization": ("none", "variance"),
         "bc_weighting": ("none", "advantage"),
         "advantage_baseline": ("actor", "batch"),
     }
@@ -384,12 +393,20 @@ def _validate_craft(config):
         raise ValueError(
             "agent.guidance=latent scores the actor's latent, which agent.actor_output=action does not produce; use guidance=reencoded"
         )
+    if config["guidance"] == "none" and (
+        config["bc_weighting"] != "none" or config["bc_weight"] <= 0
+    ):
+        raise ValueError(
+            "agent.guidance=none trains on BC alone: it needs bc_weight > 0 and bc_weighting=none (advantage weights come from the critic)"
+        )
     _validate_inputs(config["actor_inputs"], "actor_inputs")
 
 
 LEGACY_AGENT_DEFAULTS = {
     "method": "craft",
     "actor_output": "latent",
+    "bc_space": "output",
+    "bc_normalization": "none",
     "contrastive_loss": "binary_nce",
     "contrastive_symmetric": False,
 }

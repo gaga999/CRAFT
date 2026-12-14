@@ -7,13 +7,17 @@ Gradient ownership:
   decoder). The head and the decoder read the SAME noisy latent
   normalize(z + latent_noise * eps), so both stay smooth near the encoder's
   image where actor latents land.
-- actor optimizer: normalized critic score + (optionally advantage-weighted)
-  BC. actor_output "latent": BC on dataset latents; with guidance "reencoded"
-  the score is that of the executed chunk, E(s, D(s, z_hat)). actor_output
-  "action": BC on dataset chunks; the score is E(s, A_hat) (no decoder). The
-  score is differentiated THROUGH fixed representation weights;
-  representation features fed to the actor are detached. The decoder and its
-  reconstruction loss are trained identically in both actor modes.
+- actor optimizer: normalized critic score + (optionally advantage-weighted,
+  optionally variance-normalized) BC. actor_output "latent": with guidance
+  "reencoded" the score is that of the executed chunk, E(s, D(s, z_hat)).
+  actor_output "action": the score is E(s, A_hat) (no decoder). BC compares
+  the actor's latent (z_hat, or E(s, A_hat)) with the dataset latent, or its
+  executed chunk (D(s, z_hat), or A_hat) with the dataset chunk
+  (`bc_space`; "output" is the actor's own space). Score and BC are
+  differentiated THROUGH fixed representation weights; representation
+  features fed to the actor are detached. The decoder and its reconstruction
+  loss are trained identically in every actor mode. guidance "none" drops the
+  critic term: the score is computed under stop_gradient for metrics only.
 All gradients use pre-update parameters. Stages: representation | actor | joint.
 
 Metric names are `<component>/<name>_<split>` with split train or val, so each
@@ -28,7 +32,7 @@ import optax
 from flax import nnx
 
 from craft.agents.common import FiniteUpdates, all_finite, optimizer
-from craft.losses.actor import actor_loss, advantage_weights
+from craft.losses.actor import actor_loss, advantage_weights, data_variance
 from craft.losses.contrastive import contrastive_loss, pairwise_auc
 from craft.losses.reconstruction import reconstruction_mse
 from craft.models.representation import (
@@ -68,6 +72,12 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
         self.contrastive_symmetric = config["contrastive_symmetric"]
         self.reconstruction_weight = config["reconstruction_weight"]
         self.bc_weight = config["bc_weight"]
+        self.bc_space = (
+            config["actor_output"]
+            if config["bc_space"] == "output"
+            else config["bc_space"]
+        )
+        self.bc_normalize = config["bc_normalization"] == "variance"
         self.latent_noise = config["latent_noise"]
         self.guidance = config["guidance"]
         self.actor_inputs = tuple(config["actor_inputs"])
@@ -118,28 +128,40 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
             metrics["critic/scale_train"] = representation.temperature()
         return crl + self.reconstruction_weight * rec, (metrics, z)
 
-    def guided_score(self, representation, states, output, goals):
-        """Critic score of an actor output under the TRUE state.
+    def actor_views(self, representation, actor, states, output):
+        """(executed chunk, actor latent, scored latent) of an actor output.
 
+        The actor latent is z_hat, or E(s, A_hat) for the action output.
         "latent" guidance scores z_hat itself; otherwise the executed chunk
         (decoded latent, or the action output) is re-encoded and scored.
         """
-        if self.actor.output_space == "latent":
-            if self.guidance == "latent":
-                return representation.score(states, output, goals)
-            output = representation.decode(states, output)
-        return representation.score(
-            states, representation.latent(states, output), goals
-        )
+        executed = executed_chunk(representation, actor, states, output)
+        if actor.output_space == "latent" and self.guidance == "latent":
+            return executed, output, output
+        reencoded = representation.latent(states, executed)
+        latent = output if actor.output_space == "latent" else reencoded
+        return executed, latent, reencoded
+
+    def guided_score(self, representation, states, output, goals):
+        """Critic score of an actor output under the TRUE state."""
+        _, _, scored = self.actor_views(representation, self.actor, states, output)
+        return representation.score(states, scored, goals)
 
     def actor_terms(self, actor, representation, states, goals, z_data, actions):
         """Actor loss on (s, g); shared by train and val.
 
-        BC targets the dataset latent `z_data` or the dataset chunk `actions`,
-        matching the actor's output space.
+        BC regresses the actor latent on `z_data` or the executed chunk on
+        `actions` (`bc_space`); both distances are reported as metrics.
         """
         output = generate(representation, actor, states, goals, self.actor_inputs)
-        score = self.guided_score(representation, states, output, goals)
+        executed, latent, scored = self.actor_views(
+            representation, actor, states, output
+        )
+        score = representation.score(states, scored, goals)
+        guided = self.guidance != "none"
+        if not guided:
+            # Metrics only: no critic gradient reaches the actor.
+            score = jax.lax.stop_gradient(score)
         data_score = jax.lax.stop_gradient(representation.score(states, z_data, goals))
         weights = None
         info = {}
@@ -156,12 +178,25 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
                 "weight_mean": weights.mean(),
                 "weight_clipped": (weights >= max_weight).mean(),
             }
-        target = z_data if actor.output_space == "latent" else actions
-        loss, (q_loss, bc) = actor_loss(score, output, target, self.bc_weight, weights)
+        prediction, target = (
+            (latent, z_data) if self.bc_space == "latent" else (executed, actions)
+        )
+        loss, (q_loss, bc) = actor_loss(
+            score,
+            prediction,
+            target,
+            self.bc_weight,
+            weights,
+            self.bc_normalize,
+            guided,
+        )
         info.update(
             {
                 "q_loss": q_loss,
                 "bc": bc,
+                # Unweighted raw MSE in each space, whichever one is trained.
+                "bc_action": jnp.square(executed - actions).mean(),
+                "bc_latent": jnp.square(latent - z_data).mean(),
                 # Guided minus dataset score (re-encoded guidance: real gain).
                 "score_gain": (score - data_score).mean(),
             }
@@ -287,7 +322,7 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
         swapped = executed_chunk(
             rep, actor, s, generate(rep, actor, s, roll(actor_goals), self.actor_inputs)
         )
-        action_variance = a.reshape(-1, a.shape[-1]).var(0).mean() + 1e-8
+        action_variance = data_variance(a) + 1e-8
 
         # Gradient balance of the TRAINING objectives (same noisy latent).
         def crl_term(model):
@@ -310,8 +345,8 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
             _, info = self.actor_terms(model, rep, s, actor_goals, z, a)
             return info["q_loss"] if name == "q" else self.bc_weight * info["bc"]
 
-        q_grad = nnx.grad(lambda m: actor_term(m, "q"))(actor)
-        bc_grad = nnx.grad(lambda m: actor_term(m, "bc"))(actor)
+        q_grad = optax.tree.norm(nnx.grad(lambda m: actor_term(m, "q"))(actor))
+        bc_grad = optax.tree.norm(nnx.grad(lambda m: actor_term(m, "bc"))(actor))
         crl_grad = shared_norm(nnx.grad(crl_term)(rep))
         rec_grad = shared_norm(nnx.grad(rec_term)(rep))
         _, actor_info = self.actor_terms(actor, rep, s, actor_goals, z, a)
@@ -344,9 +379,12 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
             / action_variance,
             "actor/goal_sensitivity": reconstruction_mse(actions_hat, swapped)
             / action_variance,
+            "actor/bc_action": actor_info["bc_action"],
+            "actor/bc_latent": actor_info["bc_latent"],
             "balance/crl_to_rec": crl_grad / (rec_grad + 1e-8),
-            "balance/q_to_bc": optax.tree.norm(q_grad)
-            / (optax.tree.norm(bc_grad) + 1e-8),
+            "balance/grad_norm_q": q_grad,
+            "balance/grad_norm_bc": bc_grad,
+            "balance/q_to_bc": q_grad / (bc_grad + 1e-8),
         }
         if actor.output_space == "latent":
             # Latent-only: direct vs executed score, distance from data

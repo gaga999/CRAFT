@@ -43,6 +43,29 @@ def checkpoint_metadata(agent, config, training_engine, identity, environment):
     }
 
 
+# Agent settings that define a representation's forward pass. A copied
+# representation must keep them, including those (similarity scale cap, mixer
+# layout) that parameter shapes alone do not reveal.
+REPRESENTATION_KEYS = (
+    "chunk_length",
+    "action_encoder_width",
+    "action_encoder_depth",
+    "exchange_every",
+    "latent_dim",
+    "state_encoder_width",
+    "state_encoder_depth",
+    "goal_encoder_width",
+    "goal_encoder_depth",
+    "head_width",
+    "head_depth",
+    "embedding_dim",
+    "decoder_width",
+    "decoder_depth",
+    "similarity",
+    "max_scale",
+)
+
+
 # Goal distances (steps) for critic/auc_<k>; offsets longer than every episode
 # are skipped. 500 and 1000 cover maze navigation goals.
 CRITIC_HORIZONS = (5, 20, 50, 100, 200, 500, 1000)
@@ -190,6 +213,15 @@ def run_experiment(
             if source_agent["method"] != config["agent"]["method"]:
                 raise ValueError(
                     f"init.checkpoint is a {source_agent['method']!r} run but agent.method is {config['agent']['method']!r}; their modules differ"
+                )
+            differs = [
+                key
+                for key in REPRESENTATION_KEYS
+                if source_agent.get(key) != config["agent"][key]
+            ]
+            if "representation" in config["init"]["modules"] and differs:
+                raise ValueError(
+                    f"init.checkpoint representation was built with different agent settings {differs}; copy them from the source run's config"
                 )
             if (
                 config["agent"]["method"] == "craft"
