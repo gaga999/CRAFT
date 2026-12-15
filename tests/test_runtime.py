@@ -36,6 +36,22 @@ def snapshot(path):
     }
 
 
+# Shipped configs that deviate from the shared CVAE defaults on purpose.
+TARGET_KL = {"antsoccer_arena_navigate": 0.2, "humanoidmaze_large_navigate": 0.2}
+TUNED_SEPARATE_CONFIGS = {
+    f"{task}_separate"
+    for task in (
+        "cube_double_noisy",
+        "cube_double_play",
+        "cube_single_noisy",
+        "cube_single_play",
+        "puzzle_4x4_noisy",
+        "scene_noisy",
+        "scene_play",
+    )
+}
+
+
 class ConfigTests(unittest.TestCase):
     def test_all_shipped_configs_load_with_defaults_where_unset(self):
         # Shipped configs on this branch are the CVAE baseline; CRAFT tests use
@@ -48,14 +64,21 @@ class ConfigTests(unittest.TestCase):
                 "antmaze_large_navigate",
                 "antmaze_medium_navigate",
                 "antsoccer_arena_navigate",
+                "cube_double_noisy_separate",
                 "cube_double_play",
+                "cube_double_play_separate",
                 "cube_single_noisy",
+                "cube_single_noisy_separate",
+                "cube_single_play_separate",
                 "humanoidmaze_giant_navigate",
                 "humanoidmaze_large_navigate",
                 "humanoidmaze_medium_navigate",
                 "pointmaze_medium",
                 "puzzle_3x3_noisy",
                 "puzzle_3x3_noisy_separate",
+                "puzzle_4x4_noisy_separate",
+                "scene_noisy_separate",
+                "scene_play_separate",
                 "smoke",
             ],
         )
@@ -73,13 +96,19 @@ class ConfigTests(unittest.TestCase):
                 config["init"]["modules"], ["representation", "prior", "actor"]
             )
             agent = config["agent"]
-            manipulation = path.stem.startswith(("cube", "puzzle"))
-            self.assertEqual(agent["kl_weight"], 0.01 if manipulation else 0.1)
-            # Only the dedicated ablation config uses the separate critic.
+            # Only the ablation configs use the separate critic.
             self.assertEqual(
                 agent["critic_encoder"],
                 "separate" if path.stem.endswith("_separate") else "shared",
             )
+            self.assertEqual(
+                (agent["method"], config["evaluation"]["policy"]), ("cvae", "actor")
+            )
+            if path.stem in TUNED_SEPARATE_CONFIGS:
+                # Per-task tuned settings (docs/method.md#separate-critic-ablation).
+                continue
+            manipulation = path.stem.startswith(("cube", "puzzle"))
+            self.assertEqual(agent["kl_weight"], 0.01 if manipulation else 0.1)
             self.assertEqual(
                 (
                     agent["method"],
@@ -97,7 +126,7 @@ class ConfigTests(unittest.TestCase):
                 (
                     "cvae",
                     "prior",
-                    0.5,
+                    TARGET_KL.get(path.stem, 0.5),
                     1.0,
                     30.0,
                     0.01,

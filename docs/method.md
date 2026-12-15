@@ -203,9 +203,11 @@ the critic and guidance are CRAFT's.
 | `log_std` bounds | smooth (-10, 2), heads initialized near N(0, I) | SPiRL clamps to [-10, 2]. A random-init log-std head put some dimensions near std e^-5 and made the initial KL ~1e4 |
 | Evaluation | decoded mean of pi; `evaluation.latent=sample` and `evaluation.policy=prior` as standalone evaluations | The decoder is nonlinear, so the mean policy differs from the optimized expectation; `sample_score_drop_val` measures the gap |
 
-Shipped configs share every CVAE setting except `kl_weight`. CRAFT's per-task
-`bc_weight` (3 for antsoccer) has no counterpart; the analogous knob is
-`target_kl`, not yet tuned. `target_kl` averages over all H*Z dimensions,
+Shipped shared-critic configs share every CVAE setting except `kl_weight` and
+`target_kl` (0.2 for antsoccer and humanoidmaze-large); the per-task
+`*_separate.yaml` configs carry tuned settings ([below](#separate-critic-ablation)).
+CRAFT's per-task `bc_weight` (3 for antsoccer) has no counterpart; the analogous
+knob is `target_kl`. `target_kl` averages over all H*Z dimensions,
 including inactive ones, so raising `kl_weight` (fewer active dimensions)
 widens the actor's budget per active dimension.
 
@@ -245,6 +247,41 @@ within evaluation noise or slower: `critic_weight_decay` 0.1/0.3,
 (0.03 led at 100-200k, not run to 1M). Decay and noise lower the separate
 critic's validation loss and action-to-state effect to shared levels, so those
 metrics do not explain the gap.
+
+Manipulation tasks: the tuned shared CVAE settings (one-factor screens over
+`contrastive_loss`, `kl_weight`, `target_kl`) rerun with `critic_encoder:
+separate`, same seed, 200k updates, 20 evaluation episodes. Shared is the
+tuned run; separate is the `<task>_separate.yaml` setting. Success at 200k:
+
+| Task | Separate setting | Seeds | shared | separate |
+| --- | --- | --- | --- | --- |
+| cube-single-noisy | tuned (binary, kl 0.1, tkl 0.18) | 0, 1 | 0.92, 0.93 | 0.97, 1.00 |
+| cube-single-play | tuned (binary) | 0 | 0.90 | 0.95 |
+| cube-double-play | tuned (binary, kl 0.1, tkl 0.15) + `critic_weight_decay` 0.1 | 0, 1, 2 | 0.42, 0.32, 0.42 | 0.55, 0.36, 0.51 |
+| cube-double-noisy | tuned (binary, kl 1.0, tkl 0.05) | 0 | 0.17 | 0.22 |
+| scene-play | tuned (binary) | 0, 1 | 0.32, 0.32 | 0.34, 0.35 |
+| scene-noisy | tuned (binary, kl 0.3, tkl 0.1) | 0 | 0.20 | 0.31 |
+| puzzle-4x4-noisy | binary, kl 0.1, tkl 0.25 | 0, 1 | 0.11, 0.06 (tuned binary) | 0.16, 0.10 |
+
+Two tasks needed a separate-specific change; on the others the tuned shared
+setting transferred unchanged:
+
+- cube-double-play: the tuned setting matched shared on seeds 0 and 2 (0.43,
+  0.45) but fell to 0.07 on seed 1 (shared 0.32). Both critics have the same
+  validation AUC, but the separate actor gains more critic score and moves
+  further from the data. `critic_weight_decay` 0.1 fixed seed 1 and helped
+  the others; `target_kl` 0.06 (0.25) and `kl_weight` 0.03 (0.25 vs shared
+  0.30 at that weight) did not.
+- puzzle-4x4: both modes are near failure (the critic is at chance beyond
+  ~200 steps). The tuned binary setting gave separate 0.0 on seeds 0 and 1;
+  `target_kl` 1.0 and 100k more updates (to 300k) stayed at 0.0-0.01. kl 0.1 with
+  `target_kl` 0.25 (shared at that setting: 0.12, 0.05) was best.
+
+Separate often trails at 100k and catches up by 200k (cube-double-play,
+scene-play), as on puzzle-3x3. At `kl_weight` 0.1 the separate CVAE keeps fewer
+active latent dimensions than shared (cube-double-play: 0 vs 1 of 40), as the
+`kl_weight` row above anticipates. The 1M schedule in these configs is
+untested; one seed per task where only one is listed.
 
 Read order for a failed run: `critic/auc_<k>_val`; `latent/active_fraction_val`,
 `decoder/rec_to_shuffled_val` (collapse); `latent/kl_val` with `latent/posterior_std_val` (rate); `prior/kl_val`; `actor/kl_train`

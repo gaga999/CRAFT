@@ -67,6 +67,7 @@ CUDA_VISIBLE_DEVICES=1 JAX_PLATFORMS=cuda XLA_PYTHON_CLIENT_MEM_FRACTION=.25 \
 | `cube_single_noisy.yaml` | `cube-single-noisy-v0` | main task | 1M |
 | `puzzle_3x3_noisy.yaml` | `puzzle-3x3-noisy-v0` | puzzle task | 1M |
 | `puzzle_3x3_noisy_separate.yaml` | `puzzle-3x3-noisy-v0` | separate-critic ablation (seed 0) | 1M |
+| `{cube_single,cube_double,scene}_{noisy,play}_separate.yaml`, `puzzle_4x4_noisy_separate.yaml` | matching OGBench task | separate-critic ablation at the best measured setting (measured at 200k; [results](docs/method.md#separate-critic-ablation)) | 1M |
 | `cube_double_play.yaml` | `cube-double-play-v0` | hard task | 1M |
 | `antmaze_{medium,large,giant}_navigate.yaml` | `antmaze-*-navigate-v0` | long-horizon locomotion (CRL-favourable) | 1M |
 | `humanoidmaze_{medium,large,giant}_navigate.yaml` | `humanoidmaze-*-navigate-v0` | high-dimensional locomotion (CRL-favourable) | 1M |
