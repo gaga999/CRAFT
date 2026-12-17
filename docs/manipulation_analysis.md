@@ -9,26 +9,38 @@ episodes. "Oracle" feeds the next correct single step as the goal
 (`scripts/diagnose.py --mode oracle`, 20 episodes per task). It uses privileged
 information and is a diagnostic, not a result.
 
-| Task | Table 1 | Selected | Fresh | Oracle | Limited by |
-| --- | --- | --- | --- | --- | --- |
-| `cube_single_play` | 81 | 95.2 | 96.0 ± 1.2 | 95 | - |
-| `cube_single_noisy` | 99 | 99.2 | 99.2 ± 0.6 | 100 | - |
-| `cube_double_play` | 40 | 61.2 | 58.8 ± 3.1 | 65 | Small residual errors |
-| `cube_double_noisy` | 25 | 21.6 | 24.8 ± 2.7 | 32 | Placement precision |
-| `cube_triple_play` | 12 | 27.2 | 27.6 ± 2.8 | 47 | Cube choice and execution |
-| `cube_triple_noisy` | 9 | 3.2 | 1.6 ± 0.8 | 2 | Placement precision |
-| `cube_quadruple_play` | 0 | 0.0 | - | - | Placement precision (critic test only) |
-| `cube_quadruple_noisy` | 0 | 0.0 | - | - | Placement precision (critic test only) |
-| `puzzle_3x3_play` | 95 | 82.0 | 78.4 ± 2.6 | 80 | Critic accuracy |
-| `puzzle_3x3_noisy` | 94 | 100.0 | 100.0 ± 0.0 | 100 | - |
-| `puzzle_4x4_play` | 62 | 76.8 | 72.4 ± 2.8 | 91 | Planning |
-| `puzzle_4x4_noisy` | 42 | 73.6 | 72.4 ± 2.8 | 100 | Planning |
-| `puzzle_4x5_play` | 19 | 20.0 | 20.0 ± 2.5 | 100 | Planning |
-| `puzzle_4x5_noisy` | 19 | 20.0 | 19.2 ± 2.5 | 91 | Planning |
-| `puzzle_4x6_play` | 16 | 29.6 | 30.4 ± 2.9 | 92 | Planning |
-| `puzzle_4x6_noisy` | 18 | 27.2 | 24.0 ± 2.7 | 83 | Planning |
-| `scene_play` | 54 | 50.4 | 46.0 ± 3.2 | 70 | Cube into drawer; planning |
-| `scene_noisy` | 30 | 33.2 | 30.0 ± 2.9 | 64 | Cube placement; planning |
+The table links each task to its shipped experiment config, which the tuning notes
+identify with the stored best run. Architecture is action-encoder depth;
+state/goal encoder width × depth; head width × depth; embedding dimension;
+policy width × depth. Loss is `binary_nce` or `balanced_binary_nce`.
+Evaluation is latent mode / candidate count (default 1). All configs use
+CVAE, seed 0, batch 1024, chunk and execution length 5, and joint training.
+Steps are the configured training steps; config evaluation uses 10 episodes,
+while the reported scores use the protocols above. † Scene-play also uses
+`far_fraction: 0.3`. Full settings are in the linked configs. The best-run
+artifacts are unavailable in this checkout, so the config-to-result mapping
+follows the tuning notes rather than an independent artifact comparison.
+
+| Task / config | Table 1 (%) | Selected (%) | Fresh (%) | Oracle (%) | Steps (k) | Loss | KL weight / target | Decay | Discount | Architecture | Evaluation | Limited by |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: | --- | --- | --- |
+| [`cube_single_play`](../configs/experiment/cube_single_play.yaml) | 81 | 95.2 | 96.0 ± 1.2 | 95 | 200 | binary | 0.01 / 0.15 | 0.01 | 0.95 | 4; 128×1/128×2; 128×1; 128; 256×3 | mean / 1 | - |
+| [`cube_single_noisy`](../configs/experiment/cube_single_noisy.yaml) | 99 | 99.2 | 99.2 ± 0.6 | 100 | 300 | binary | 0.3 / 0.1 | 0.01 | 0.95 | 4; 128×1/128×2; 128×1; 128; 256×3 | mean / 1 | - |
+| [`cube_double_play`](../configs/experiment/cube_double_play.yaml) | 40 | 61.2 | 58.8 ± 3.1 | 65 | 300 | binary | 0.1 / 0.15 | 0.01 | 0.95 | 4; 256×3/256×4; 128×1; 256; 256×3 | sample / 1 | Small residual errors |
+| [`cube_double_noisy`](../configs/experiment/cube_double_noisy.yaml) | 25 | 21.6 | 24.8 ± 2.7 | 32 | 200 | binary | 1.0 / 0.05 | 0.01 | 0.95 | 4; 256×3/256×4; 128×1; 128; 256×3 | mean / 1 | Placement precision |
+| [`cube_triple_play`](../configs/experiment/cube_triple_play.yaml) | 12 | 27.2 | 27.6 ± 2.8 | 47 | 800 | binary | 0.1 / 0.15 | 0.01 | 0.95 | 8; 512×3/512×4; 512×2; 512; 512×4 | sample / 1 | Cube choice and execution |
+| [`cube_triple_noisy`](../configs/experiment/cube_triple_noisy.yaml) | 9 | 3.2 | 1.6 ± 0.8 | 2 | 600 | binary | 1.0 / 0.05 | 0.01 | 0.95 | 4; 512×3/512×4; 128×1; 256; 256×3 | mean / 1 | Placement precision |
+| [`cube_quadruple_play`](../configs/experiment/cube_quadruple_play.yaml) | 0 | 0.0 | - | - | 600 | binary | 0.1 / 0.15 | 0.01 | 0.95 | 4; 512×3/512×4; 128×1; 256; 256×3 | sample / 1 | Placement precision (critic test only) |
+| [`cube_quadruple_noisy`](../configs/experiment/cube_quadruple_noisy.yaml) | 0 | 0.0 | - | - | 600 | binary | 0.3 / 0.1 | 0.01 | 0.95 | 4; 512×3/512×4; 128×1; 256; 256×3 | sample / 1 | Placement precision (critic test only) |
+| [`puzzle_3x3_play`](../configs/experiment/puzzle_3x3_play.yaml) | 95 | 82.0 | 78.4 ± 2.6 | 80 | 600 | balanced | 0.01 / 0.25 | 0.01 | 0.98 | 2; 256×3/256×4; 128×1; 128; 256×3 | mean / 8 | Critic accuracy |
+| [`puzzle_3x3_noisy`](../configs/experiment/puzzle_3x3_noisy.yaml) | 94 | 100.0 | 100.0 ± 0.0 | 100 | 320 | balanced | 0.01 / 0.5 | 0.01 | 0.95 | 4; 256×3/256×4; 128×1; 128; 256×3 | sample / 1 | - |
+| [`puzzle_4x4_play`](../configs/experiment/puzzle_4x4_play.yaml) | 62 | 76.8 | 72.4 ± 2.8 | 91 | 650 | binary | 0.01 / 0.25 | 0.3 | 0.98 | 2; 256×3/256×4; 128×1; 128; 256×3 | mean / 8 | Planning |
+| [`puzzle_4x4_noisy`](../configs/experiment/puzzle_4x4_noisy.yaml) | 42 | 73.6 | 72.4 ± 2.8 | 100 | 220 | binary | 0.1 / 0.25 | 0.3 | 0.98 | 4; 256×3/256×4; 128×1; 128; 256×3 | mean / 8 | Planning |
+| [`puzzle_4x5_play`](../configs/experiment/puzzle_4x5_play.yaml) | 19 | 20.0 | 20.0 ± 2.5 | 100 | 400 | binary | 0.01 / 0.25 | 0.3 | 0.98 | 8; 512×4/512×5; 512×2; 512; 512×4 | mean / 8 | Planning |
+| [`puzzle_4x5_noisy`](../configs/experiment/puzzle_4x5_noisy.yaml) | 19 | 20.0 | 19.2 ± 2.5 | 91 | 400 | binary | 0.1 / 0.25 | 0.3 | 0.95 | 8; 512×4/512×5; 512×2; 512; 512×4 | mean / 8 | Planning |
+| [`puzzle_4x6_play`](../configs/experiment/puzzle_4x6_play.yaml) | 16 | 29.6 | 30.4 ± 2.9 | 92 | 400 | binary | 0.01 / 0.25 | 0.3 | 0.98 | 4; 512×3/512×4; 128×1; 128; 256×3 | mean / 8 | Planning |
+| [`puzzle_4x6_noisy`](../configs/experiment/puzzle_4x6_noisy.yaml) | 18 | 27.2 | 24.0 ± 2.7 | 83 | 400 | binary | 0.1 / 0.25 | 0.3 | 0.98 | 4; 512×3/512×4; 128×1; 128; 256×3 | sample / 1 | Planning |
+| [`scene_play`](../configs/experiment/scene_play.yaml) | 54 | 50.4 | 46.0 ± 3.2 | 70 | 100 | binary | 0.01 / 0.15 | 0.01 | 0.95† | 2; 512×3/512×4; 512×2; 512; 512×4 | sample / 1 | Cube into drawer; planning |
+| [`scene_noisy`](../configs/experiment/scene_noisy.yaml) | 30 | 33.2 | 30.0 ± 2.9 | 64 | 240 | binary | 1.0 / 0.05 | 0.01 | 0.95 | 4; 256×3/256×4; 128×1; 128; 256×3 | sample / 1 | Cube placement; planning |
 
 The oracle is ill-defined for the cube swap task (task 4: the target is occupied),
 which lowers the cube columns.
