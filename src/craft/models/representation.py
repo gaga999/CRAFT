@@ -31,6 +31,11 @@ def normalize_latent(x):
     return x / jnp.sqrt(jnp.square(x).mean(-1, keepdims=True) + 1e-6)
 
 
+def block_dtype(config):
+    """Computation type of the token blocks (`mixed_precision`, CVAE only)."""
+    return jnp.bfloat16 if config.get("mixed_precision", False) else jnp.float32
+
+
 class ChunkDecoder(nnx.Module):
     """(s, z) -> bounded chunk. State enters as a token AND as an additive skip."""
 
@@ -43,7 +48,12 @@ class ChunkDecoder(nnx.Module):
             nnx.initializers.normal(0.02)(rngs.params(), (1, h + 1, w))
         )
         self.mixer = TokenMixer(
-            h + 1, w, config["decoder_depth"], config["exchange_every"], rngs=rngs
+            h + 1,
+            w,
+            config["decoder_depth"],
+            config["exchange_every"],
+            dtype=block_dtype(config),
+            rngs=rngs,
         )
         self.output = nnx.Linear(
             w, action_dim, kernel_init=nnx.initializers.normal(0.01), rngs=rngs
@@ -55,20 +65,11 @@ class ChunkDecoder(nnx.Module):
         return jnp.tanh(self.output(self.mixer(x + self.position[...])[:, 1:]))
 
 
-class Representation(nnx.Module):
-    def __init__(self, observation_dim, action_dim, config, *, rngs, batch_size):
-        h, z, d = (config[k] for k in ("chunk_length", "latent_dim", "embedding_dim"))
-        w = config["action_encoder_width"]
-        self.backbone = TokenBackbone(
-            observation_dim,
-            action_dim,
-            h,
-            width=w,
-            depth=config["action_encoder_depth"],
-            exchange_every=config["exchange_every"],
-            rngs=rngs,
-        )
-        self.latent_projection = nnx.Linear(w, z, rngs=rngs)
+class CriticHeads(nnx.Module):
+    """phi(z, s), psi(g) and the logit scale of one critic over the action latent."""
+
+    def _build_encoders(self, observation_dim, config, rngs):
+        d = config["embedding_dim"]
         sw = config["state_encoder_width"]
         self.state_encoder = MLP(
             observation_dim,
@@ -79,7 +80,10 @@ class Representation(nnx.Module):
         )
         # Nonlinear fuse over [flatten(z); e_s].
         self.head = MLP(
-            h * z + sw, (config["head_width"],) * config["head_depth"], d, rngs=rngs
+            config["chunk_length"] * config["latent_dim"] + sw,
+            (config["head_width"],) * config["head_depth"],
+            d,
+            rngs=rngs,
         )
         self.goal_encoder = MLP(
             observation_dim,
@@ -88,7 +92,9 @@ class Representation(nnx.Module):
             layer_norm=True,
             rngs=rngs,
         )
-        self.decoder = ChunkDecoder(observation_dim, action_dim, config, rngs=rngs)
+
+    def _build_scale(self, config, batch_size):
+        d = config["embedding_dim"]
         self.similarity = config["similarity"]
         if self.similarity == "cosine":
             self.log_scale = nnx.Param(jnp.log(jnp.array(10.0, jnp.float32)))
@@ -109,10 +115,6 @@ class Representation(nnx.Module):
     def _embedding(self, raw):
         return unit(raw) if self.similarity == "cosine" else raw
 
-    def latent(self, states, actions):
-        tokens = self.backbone(states, actions)[:, 1:]
-        return normalize_latent(self.latent_projection(tokens))
-
     def state_features(self, states):
         return self.state_encoder(states)
 
@@ -127,9 +129,6 @@ class Representation(nnx.Module):
 
     def goal(self, goals):
         return self._embedding(self.goal_encoder(goals))
-
-    def phi(self, states, actions):
-        return self.embed(self.latent(states, actions), self.state_features(states))
 
     def temperature(self):
         if self.similarity == "cosine":
@@ -150,6 +149,41 @@ class Representation(nnx.Module):
         """
         phi = self.embed(z, self.state_features(states))
         return self.temperature() * jnp.sum(phi * self.goal(goals), -1)
+
+
+class ExtraCritic(CriticHeads):
+    """An ensemble member: its own heads on the shared action latent."""
+
+    def __init__(self, observation_dim, config, *, rngs, batch_size):
+        self._build_encoders(observation_dim, config, rngs)
+        self._build_scale(config, batch_size)
+
+
+class Representation(CriticHeads):
+    def __init__(self, observation_dim, action_dim, config, *, rngs, batch_size):
+        h, z = config["chunk_length"], config["latent_dim"]
+        w = config["action_encoder_width"]
+        self.backbone = TokenBackbone(
+            observation_dim,
+            action_dim,
+            h,
+            width=w,
+            depth=config["action_encoder_depth"],
+            exchange_every=config["exchange_every"],
+            dtype=block_dtype(config),
+            rngs=rngs,
+        )
+        self.latent_projection = nnx.Linear(w, z, rngs=rngs)
+        self._build_encoders(observation_dim, config, rngs)
+        self.decoder = ChunkDecoder(observation_dim, action_dim, config, rngs=rngs)
+        self._build_scale(config, batch_size)
+
+    def latent(self, states, actions):
+        tokens = self.backbone(states, actions)[:, 1:]
+        return normalize_latent(self.latent_projection(tokens))
+
+    def phi(self, states, actions):
+        return self.embed(self.latent(states, actions), self.state_features(states))
 
     def decode(self, states, z):
         return self.decoder(states, z)

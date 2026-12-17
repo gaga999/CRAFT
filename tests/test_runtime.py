@@ -36,6 +36,30 @@ def snapshot(path):
     }
 
 
+# contrastive_loss, kl_weight, target_kl, weight_decay
+# (docs/method.md#manipulation-tuning).
+MANIPULATION = {
+    "cube_single_play": ("binary_nce", 0.01, 0.15, 0.01),
+    "cube_single_noisy": ("binary_nce", 0.3, 0.1, 0.01),
+    "cube_double_play": ("binary_nce", 0.1, 0.15, 0.01),
+    "cube_double_noisy": ("binary_nce", 1.0, 0.05, 0.01),
+    "cube_triple_play": ("binary_nce", 0.1, 0.15, 0.01),
+    "cube_triple_noisy": ("binary_nce", 1.0, 0.05, 0.01),
+    "cube_quadruple_play": ("binary_nce", 0.1, 0.15, 0.01),
+    "cube_quadruple_noisy": ("binary_nce", 0.3, 0.1, 0.01),
+    "puzzle_3x3_play": ("balanced_binary_nce", 0.01, 0.25, 0.01),
+    "puzzle_3x3_noisy": ("balanced_binary_nce", 0.01, 0.5, 0.01),
+    "puzzle_4x4_play": ("binary_nce", 0.01, 0.25, 0.3),
+    "puzzle_4x4_noisy": ("binary_nce", 0.1, 0.25, 0.3),
+    "puzzle_4x5_play": ("binary_nce", 0.01, 0.25, 0.3),
+    "puzzle_4x5_noisy": ("binary_nce", 0.1, 0.25, 0.3),
+    "puzzle_4x6_play": ("binary_nce", 0.01, 0.25, 0.3),
+    "puzzle_4x6_noisy": ("binary_nce", 0.1, 0.25, 0.3),
+    "scene_play": ("binary_nce", 0.01, 0.15, 0.01),
+    "scene_noisy": ("binary_nce", 1.0, 0.05, 0.01),
+}
+
+
 class ConfigTests(unittest.TestCase):
     def test_all_shipped_configs_load_with_defaults_where_unset(self):
         # Shipped configs on this branch are the CVAE baseline; CRAFT tests use
@@ -87,42 +111,43 @@ class ConfigTests(unittest.TestCase):
                 config["init"]["modules"], ["representation", "prior", "actor"]
             )
             agent = config["agent"]
-            manipulation = path.stem.startswith(("cube", "puzzle", "scene"))
-            self.assertEqual(agent["kl_weight"], 0.01 if manipulation else 0.1)
-            if manipulation:
-                if path.stem.endswith("_play"):
-                    target_kl = 0.15
-                else:
-                    target_kl = 0.5 if path.stem.startswith("puzzle") else 0.4
-            elif path.stem in ("antsoccer_arena_navigate", "humanoidmaze_large_navigate"):
-                target_kl = 0.2
-            else:
-                target_kl = 0.5
-            self.assertEqual(agent["target_kl"], target_kl)
+            locomotion_kl = (
+                0.2
+                if path.stem
+                in ("antsoccer_arena_navigate", "humanoidmaze_large_navigate")
+                else 0.5
+            )
+            loss, kl_weight, target_kl, weight_decay = MANIPULATION.get(
+                path.stem, ("balanced_binary_nce", 0.1, locomotion_kl, 0.01)
+            )
+            self.assertEqual(
+                (
+                    agent["contrastive_loss"],
+                    agent["kl_weight"],
+                    agent["target_kl"],
+                    agent["weight_decay"],
+                ),
+                (loss, kl_weight, target_kl, weight_decay),
+                path.stem,
+            )
             self.assertEqual(
                 (
                     agent["method"],
                     agent["actor_init"],
                     agent["initial_alpha"],
                     agent["max_scale"],
-                    agent["weight_decay"],
                     agent["policy_weight_decay"],
-                    agent["contrastive_loss"],
                     agent["contrastive_symmetric"],
                     config["evaluation"]["policy"],
-                    config["evaluation"]["latent"],
                 ),
                 (
                     "cvae",
                     "prior",
                     1.0,
                     30.0,
-                    0.01,
                     0.0,
-                    "balanced_binary_nce",
                     False,
                     "actor",
-                    "mean",
                 ),
             )
 

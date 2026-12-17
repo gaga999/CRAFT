@@ -280,6 +280,65 @@ class CVAEAgentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.a.policy("decoder")
 
+    def test_ensemble_guides_with_the_minimum_and_trains_every_member(self):
+        agent = cvae_agent({**self.c, "critic_ensemble": 2})
+        rep, s = agent.representation, self.b["observations"]
+        goals = self.b["actor_goals"]
+        z = rep.latent(s, self.b["action_chunks"])
+        extra = rep.critics[0].score(s, z, goals)
+        own = super(type(rep), rep).score(s, z, goals)
+        np.testing.assert_allclose(rep.score(s, z, goals), jnp.minimum(own, extra))
+        self.assertFalse(np.allclose(own, extra))
+        before = pure_state(rep)["critics"]
+        agent.update(self.b, stage="joint")
+        after = pure_state(rep)["critics"]
+        for x, y in zip(jax.tree.leaves(before), jax.tree.leaves(after)):
+            self.assertFalse(np.array_equal(x, y))
+
+    def test_averaged_weights_follow_training_and_serve_evaluation(self):
+        plain = cvae_agent(self.c)
+        agent = cvae_agent({**self.c, "policy_ema": 0.5})
+        for _ in range(3):
+            plain.update(self.b, stage="joint")
+            agent.update(self.b, stage="joint")
+        # Averaging never changes training itself.
+        self.assertTrue(equal(pure_state(plain.actor), pure_state(agent.actor)))
+        s, goals = self.b["observations"], self.b["actor_goals"]
+        self.assertFalse(
+            np.allclose(agent.policy()(s, goals), plain.policy()(s, goals))
+        )
+        self.assertFalse(equal(pure_state(agent.ema["actor"]), pure_state(agent.actor)))
+
+    def test_best_candidate_never_scores_below_the_mean(self):
+        s, goals = self.b["observations"], self.b["actor_goals"]
+        rep, key = self.a.representation, jax.random.key(3)
+
+        def score(actions):
+            return rep.score(s, rep.latent(s, actions), goals)
+
+        mean, best = (
+            self.a.policy()(s, goals),
+            self.a.policy(candidates=8)(s, goals, key),
+        )
+        self.assertEqual(best.shape, mean.shape)
+        self.assertTrue(np.all(score(best) >= score(mean) - 1e-5))
+        self.assertTrue(np.any(score(best) > score(mean) + 1e-5))
+        with self.assertRaises(ValueError):
+            self.a.policy(candidates=8)(s, goals)
+
+    def test_mixed_precision_keeps_float32_parameters_and_close_outputs(self):
+        agent = cvae_agent({**self.c, "mixed_precision": True})
+        s, a = self.b["observations"], self.b["action_chunks"]
+        low, full = (
+            agent.representation.latent(s, a),
+            self.a.representation.latent(s, a),
+        )
+        self.assertEqual(low.dtype, jnp.float32)
+        np.testing.assert_allclose(low, full, atol=0.05)
+        self.assertTrue(bool(agent.update(self.b)["numerics/finite"]))
+        for x in jax.tree.leaves(nnx.state(agent.representation, nnx.Param)):
+            self.assertEqual(x.dtype, jnp.float32)
+
     def test_validation_metrics_are_finite_read_only_and_complete(self):
         self.a.update(self.b)
         before = pure_state(self.a)

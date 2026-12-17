@@ -6,9 +6,34 @@ import numpy as np
 
 
 class OfflineDataset:
-    def __init__(self, data, chunk_length=1, discount=0.95, *, rng, compact=False):
+    def __init__(
+        self,
+        data,
+        chunk_length=1,
+        discount=0.95,
+        *,
+        rng,
+        compact=False,
+        far_fraction=0.0,
+        far_discount=0.99,
+        anchors_per_episode=1,
+        actor_near_fraction=0.0,
+        actor_near_discount=0.98,
+    ):
         if type(chunk_length) is not int or chunk_length < 1 or not 0 < discount < 1:
             raise ValueError("Require positive chunk length and discount in (0, 1)")
+        if not 0 <= far_fraction <= 1 or not 0 < far_discount < 1:
+            raise ValueError("Require far_fraction in [0, 1], far_discount in (0, 1)")
+        self.far_fraction, self.far_discount = far_fraction, far_discount
+        if type(anchors_per_episode) is not int or anchors_per_episode < 1:
+            raise ValueError("anchors_per_episode must be an integer >= 1")
+        self.anchors_per_episode = anchors_per_episode
+        if not 0 <= actor_near_fraction <= 1 or not 0 < actor_near_discount < 1:
+            raise ValueError(
+                "Require actor_near_fraction in [0, 1], actor_near_discount in (0, 1)"
+            )
+        self.actor_near_fraction = actor_near_fraction
+        self.actor_near_discount = actor_near_discount
         self.data = dict(data)
         self.compact = compact
         self.chunk_length = chunk_length
@@ -97,15 +122,44 @@ class OfflineDataset:
         if type(batch_size) is not int or batch_size < 2:
             raise ValueError("Contrastive learning needs batch_size >= 2")
         rng = self.rng if rng is None else rng
-        i = rng.choice(self.valid, batch_size)
+        if self.anchors_per_episode == 1:
+            i = rng.choice(self.valid, batch_size)
+        else:
+            i = self._grouped_anchors(batch_size, rng)
         # Future offsets are at least one. The last future state comes from next_observations.
         remaining = self.episode_ends[np.searchsorted(self.episode_ends, i)] - i + 1
-        value_offset = np.minimum(
-            rng.geometric(1 - self.discount, batch_size), remaining
-        )
+        value_offset = rng.geometric(1 - self.discount, batch_size)
+        if self.far_fraction:
+            # Mixture of two horizons: near goals keep the sharp component,
+            # far goals still receive positives.
+            far = rng.random(batch_size) < self.far_fraction
+            distant = rng.geometric(1 - self.far_discount, batch_size)
+            value_offset = np.where(far, distant, value_offset)
+        value_offset = np.minimum(value_offset, remaining)
         # Retain this draw even when actor goals are omitted from model input.
         actor_offset = rng.integers(1, remaining + 1)
+        if self.actor_near_fraction:
+            # Uniform future goals differ from the state in every object; near
+            # goals add those that differ in one, as many evaluation goals do.
+            near = rng.random(batch_size) < self.actor_near_fraction
+            offset = rng.geometric(1 - self.actor_near_discount, batch_size)
+            actor_offset = np.where(near, np.minimum(offset, remaining), actor_offset)
         return i, i + value_offset - 1, i + actor_offset - 1
+
+    def _grouped_anchors(self, batch_size, rng):
+        """Anchors in groups from one episode, uniform within it.
+
+        Other episodes' goals are told apart by static state (object layout), so
+        a critic can fit them while ignoring actions. Goals of the same episode
+        are negatives that only progress within the episode separates.
+        """
+        groups = -(-batch_size // self.anchors_per_episode)
+        episodes = np.searchsorted(self.episode_ends, rng.choice(self.valid, groups))
+        episodes = np.repeat(episodes, self.anchors_per_episode)[:batch_size]
+        return rng.integers(
+            self._episode_starts[episodes],
+            self.episode_ends[episodes] - self.chunk_length + 2,
+        )
 
     def sample_at_offset(self, batch_size, offset, *, rng=None):
         """Chunks whose value goal is the state exactly `offset` steps later.

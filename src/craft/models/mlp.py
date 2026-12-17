@@ -9,6 +9,7 @@ class MLP(nnx.Module):
     """Linear layers with GELU; optional LayerNorm after each hidden activation.
 
     `output_kernel_init` overrides only the last layer's kernel initializer.
+    `dtype` is the computation type (None: that of the inputs); parameters are float32.
     """
 
     def __init__(
@@ -19,6 +20,7 @@ class MLP(nnx.Module):
         *,
         layer_norm=False,
         output_kernel_init=None,
+        dtype=None,
         rngs,
     ):
         dims = (input_dim, *hidden_dims, output_dim)
@@ -27,11 +29,13 @@ class MLP(nnx.Module):
         pairs = list(pairwise(dims))
         last = {} if output_kernel_init is None else {"kernel_init": output_kernel_init}
         self.layers = nnx.List(
-            [nnx.Linear(a, b, rngs=rngs) for a, b in pairs[:-1]]
-            + [nnx.Linear(*pairs[-1], **last, rngs=rngs)]
+            [nnx.Linear(a, b, dtype=dtype, rngs=rngs) for a, b in pairs[:-1]]
+            + [nnx.Linear(*pairs[-1], **last, dtype=dtype, rngs=rngs)]
         )
         self.norms = nnx.List(
-            [nnx.LayerNorm(d, rngs=rngs) for d in hidden_dims] if layer_norm else []
+            [nnx.LayerNorm(d, dtype=dtype, rngs=rngs) for d in hidden_dims]
+            if layer_norm
+            else []
         )
 
     def __call__(self, inputs):

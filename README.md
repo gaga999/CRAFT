@@ -64,11 +64,11 @@ CUDA_VISIBLE_DEVICES=1 JAX_PLATFORMS=cuda XLA_PYTHON_CLIENT_MEM_FRACTION=.25 \
 | --- | --- | --- | --- |
 | `smoke.yaml` | synthetic | plumbing only | 3 |
 | `pointmaze_medium.yaml` | `pointmaze-medium-navigate-v0` | easy sanity task | 300k |
-| `cube_single_noisy.yaml` | `cube-single-noisy-v0` | main task | 1M |
-| `puzzle_3x3_noisy.yaml` | `puzzle-3x3-noisy-v0` | puzzle task | 1M |
-| `cube_double_play.yaml` | `cube-double-play-v0` | hard task | 1M |
-| `{cube_single,cube_double,scene,puzzle_3x3,puzzle_4x4}_{play,noisy}.yaml` | matching `*-{play,noisy}-v0` | manipulation | 1M |
-| `{cube_triple,cube_quadruple,puzzle_4x5,puzzle_4x6}_{play,noisy}.yaml` | matching `*-{play,noisy}-v0` (1000-step episodes) | long-horizon manipulation | 1M |
+| `cube_single_noisy.yaml` | `cube-single-noisy-v0` | main task | 300k |
+| `puzzle_3x3_noisy.yaml` | `puzzle-3x3-noisy-v0` | puzzle task | 300k |
+| `cube_double_play.yaml` | `cube-double-play-v0` | hard task | 300k |
+| `{cube_single,cube_double,scene,puzzle_3x3,puzzle_4x4}_{play,noisy}.yaml` | matching `*-{play,noisy}-v0` | manipulation | 100k-600k |
+| `{cube_triple,cube_quadruple,puzzle_4x5,puzzle_4x6}_{play,noisy}.yaml` | matching `*-{play,noisy}-v0` (1000-step episodes) | long-horizon manipulation | 400k-600k |
 | `antmaze_{medium,large,giant}_navigate.yaml` | `antmaze-*-navigate-v0` | long-horizon locomotion (CRL-favourable) | 1M |
 | `humanoidmaze_{medium,large,giant}_navigate.yaml` | `humanoidmaze-*-navigate-v0` | high-dimensional locomotion (CRL-favourable) | 1M |
 | `antsoccer_arena_navigate.yaml` | `antsoccer-arena-navigate-v0` | two-phase locomotion (reach ball, carry it) | 1M |
@@ -173,9 +173,9 @@ action units for the other.
 `agent.method: cvae` ([agents/cvae.py](src/craft/agents/cvae.py)) is a
 goal-conditioned CVAE on the same CRL representation, with a BC prior and a
 separately guided actor (SPiRL-style). On this branch every shipped config
-uses it; representation, data and schedule settings equal the task's CRAFT
-config, and the CVAE keys are the same for all tasks except `kl_weight` and
-`target_kl` ([method](docs/method.md#cvae-baseline)).
+uses it. Manipulation configs are tuned per task
+([findings](docs/method.md#manipulation-tuning)); the others keep their CRAFT
+representation, data and schedule settings.
 
 ```text
 posterior q(z|s,A): CRL backbone -> (mu_q, log std_q) per token   (never sees g)
@@ -195,6 +195,31 @@ uv run python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
   --restore "$RUN_DIR/checkpoint.msgpack" evaluation.policy=prior
 uv run python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
   --restore "$RUN_DIR/checkpoint.msgpack" evaluation.latent=sample
+```
+
+CVAE-only options (defaults keep the plain baseline):
+
+| Key | Effect |
+| --- | --- |
+| `data.far_fraction`, `data.far_discount` | Share of critic goals drawn with a longer horizon |
+| `data.actor_near_fraction`, `data.actor_near_discount` | Share of prior/actor goals drawn geometrically near the state |
+| `data.anchors_per_episode` | Anchors per sampled episode; > 1 adds same-episode negatives |
+| `agent.critic_ensemble` | Critic heads; guidance reads their minimum |
+| `agent.mixed_precision`, `agent.decoder_batch_size` | Cheaper steps: bfloat16 token blocks; decoder passes on a batch prefix |
+| `agent.policy_ema` | Evaluate averaged weights |
+| `evaluation.latent`, `evaluation.candidates` | Execute the mean or a sample; best of N latents under the critic |
+
+### Sweeps and best checkpoints
+
+```bash
+# jobs.txt: one `<name> <config> [key=value ...]` per line; runs are vmapped.
+CUDA_VISIBLE_DEVICES=0 uv run --extra cuda python scripts/sweep.py jobs.txt \
+  --out runs/sweep/r1 --steps 300000            # add --resume to continue
+JAX_PLATFORMS=cpu uv run python scripts/evaluate_snapshots.py runs/sweep/r1 \
+  --variants raw:1:5,raw+sample:1:5,raw:8:5@puzzle
+uv run python scripts/update_best.py --table    # runs/best/<task> vs Table 1
+uv run python scripts/evaluate.py --config runs/best/scene_noisy/config.yaml \
+  --restore runs/best/scene_noisy/checkpoint.msgpack
 ```
 
 Stages: `representation` (with the prior), `actor`, `joint`. With

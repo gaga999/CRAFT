@@ -89,6 +89,15 @@ class CVAEAgentConfig:
     policy_depth: int = 3
     policy_inputs: list[str] = field(default_factory=list)
     policy_weight_decay: float = 0.0
+    # Critic heads on the shared latent; guidance reads their minimum.
+    critic_ensemble: int = 1
+    # Decay of the averaged weights evaluation uses; 0 evaluates current weights.
+    policy_ema: float = 0.0
+    # bfloat16 token blocks; parameters, heads and losses stay float32.
+    mixed_precision: bool = False
+    # Samples per batch for the decoder passes (reconstruction and guidance),
+    # the costliest part of a step; null uses the whole batch. CRL always does.
+    decoder_batch_size: int | None = None
     prior_learning_rate: float = 0.0003
     actor_learning_rate: float = 0.0003
     # "prior": the actor copies the prior before its first update (SPiRL).
@@ -110,6 +119,16 @@ class DataConfig:
     synthetic: bool = False
     batch_size: int = 256
     discount: float = 0.95
+    # Share of critic goals drawn with `far_discount` instead of `discount`.
+    far_fraction: float = 0.0
+    far_discount: float = 0.99
+    # Batch anchors drawn from each sampled episode; > 1 adds same-episode
+    # negatives to the contrastive loss.
+    anchors_per_episode: int = 1
+    # Share of prior/actor goals drawn geometrically with `actor_near_discount`
+    # instead of uniformly over the rest of the episode.
+    actor_near_fraction: float = 0.0
+    actor_near_discount: float = 0.98
     workers: int = 2
     prefetch_batches: int = 4
     device_prefetch: int = 2
@@ -138,6 +157,8 @@ class EvaluationConfig:
     # mean or a sample (evaluation RNG stream).
     policy: str = "actor"
     latent: str = "mean"
+    # cvae only: execute the best of this many latents under the critic.
+    candidates: int = 1
 
 
 @dataclass
@@ -241,7 +262,7 @@ def _validate_inputs(inputs, name):
 
 def _validate_cvae(config):
     positive_int(config["latent_dim"], "agent.latent_dim")
-    for key in ("policy_width", "policy_depth"):
+    for key in ("policy_width", "policy_depth", "critic_ensemble"):
         positive_int(config[key], f"agent.{key}")
     for key in (
         "prior_learning_rate",
@@ -253,6 +274,13 @@ def _validate_cvae(config):
         finite_float(config[key], f"agent.{key}")
     for key in ("kl_weight", "policy_weight_decay"):
         finite_float(config[key], f"agent.{key}", strict=False)
+    finite_float(config["policy_ema"], "agent.policy_ema", strict=False)
+    if config["policy_ema"] >= 1:
+        raise ValueError("agent.policy_ema must be in [0, 1)")
+    if config["decoder_batch_size"] is not None:
+        positive_int(config["decoder_batch_size"], "agent.decoder_batch_size")
+    if type(config["mixed_precision"]) is not bool:
+        raise ValueError("agent.mixed_precision must be a bool")
     if config["actor_init"] not in ("prior", "random"):
         raise ValueError("agent.actor_init must be one of ('prior', 'random')")
     _validate_inputs(config["policy_inputs"], "policy_inputs")
@@ -298,7 +326,20 @@ LEGACY_AGENT_DEFAULTS = {
 }
 
 
-LEGACY_EVALUATION_DEFAULTS = {"policy": "actor", "latent": "mean"}
+LEGACY_CVAE_DEFAULTS = {
+    "critic_ensemble": 1,
+    "policy_ema": 0.0,
+    "mixed_precision": False,
+    "decoder_batch_size": None,
+}
+LEGACY_DATA_DEFAULTS = {
+    "far_fraction": 0.0,
+    "far_discount": 0.99,
+    "anchors_per_episode": 1,
+    "actor_near_fraction": 0.0,
+    "actor_near_discount": 0.98,
+}
+LEGACY_EVALUATION_DEFAULTS = {"policy": "actor", "latent": "mean", "candidates": 1}
 
 
 def upgrade_saved_config(config):
@@ -309,8 +350,11 @@ def upgrade_saved_config(config):
     agent = config["agent"]
     if agent.get("method", "craft") == "craft":
         agent = {**LEGACY_AGENT_DEFAULTS, **agent}
+    else:
+        agent = {**LEGACY_CVAE_DEFAULTS, **agent}
     evaluation = {**LEGACY_EVALUATION_DEFAULTS, **config["evaluation"]}
-    return {**config, "agent": agent, "evaluation": evaluation}
+    data = {**LEGACY_DATA_DEFAULTS, **config["data"]}
+    return {**config, "agent": agent, "data": data, "evaluation": evaluation}
 
 
 def load_config(path, overrides=()):
@@ -370,6 +414,15 @@ def validate_config(config):
     finite_float(config["data"]["discount"], "data.discount")
     if config["data"]["discount"] >= 1:
         raise ValueError("data.discount must be < 1")
+    for share, discount in (
+        ("far_fraction", "far_discount"),
+        ("actor_near_fraction", "actor_near_discount"),
+    ):
+        finite_float(config["data"][share], f"data.{share}", strict=False)
+        finite_float(config["data"][discount], f"data.{discount}")
+        if config["data"][share] > 1 or config["data"][discount] >= 1:
+            raise ValueError(f"data.{share} must be <= 1 and data.{discount} < 1")
+    positive_int(config["data"]["anchors_per_episode"], "data.anchors_per_episode")
     if not config["train"]["stages"]:
         raise ValueError("At least one training stage is required")
     for stage in config["train"]["stages"]:
@@ -380,7 +433,7 @@ def validate_config(config):
         raise ValueError("Training schedule exceeds int32 step capacity")
     for key in ("log_interval", "eval_interval", "save_interval"):
         positive_int(config["train"][key], f"train.{key}")
-    for key in ("episodes", "execution_length"):
+    for key in ("episodes", "execution_length", "candidates"):
         positive_int(config["evaluation"][key], f"evaluation.{key}")
     if config["evaluation"]["execution_length"] > config["agent"]["chunk_length"]:
         raise ValueError("execution_length must not exceed chunk_length")
@@ -395,9 +448,10 @@ def validate_config(config):
     if config["agent"]["method"] == "craft" and (
         evaluation["policy"],
         evaluation["latent"],
-    ) != ("actor", "mean"):
+        evaluation["candidates"],
+    ) != ("actor", "mean", 1):
         raise ValueError(
-            "CRAFT has only a deterministic actor; evaluation.policy/latent apply to method=cvae"
+            "CRAFT has only a deterministic actor; evaluation.policy/latent/candidates apply to method=cvae"
         )
     tasks = config["evaluation"]["task_ids"]
     for task in tasks:

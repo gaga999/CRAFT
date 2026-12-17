@@ -117,7 +117,7 @@ class FakeEnv:
 
 
 class MixerTests(unittest.TestCase):
-    def test_convolution_matches_dense_outputs_and_gradients(self):
+    def test_token_mixing_matches_dense_outputs_and_gradients(self):
         def dense_reference(block, x):
             x = block.local(x)
             y = jnp.swapaxes(block.token_norm(x), -1, -2)
@@ -144,7 +144,9 @@ class MixerTests(unittest.TestCase):
                 for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
                     np.testing.assert_allclose(a, b, rtol=2e-5, atol=2e-6)
                 primitives = str(jax.make_jaxpr(block.token_mlp)(x))
-                self.assertEqual(primitives.count("conv_general_dilated["), 2)
+                # Convolution/matmul kernel gradients are slow when vmapped.
+                self.assertNotIn("conv_general_dilated[", primitives)
+                self.assertNotIn("dot_general[", primitives)
                 self.assertNotIn("transpose[", primitives)
 
 

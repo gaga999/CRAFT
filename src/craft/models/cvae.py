@@ -12,7 +12,7 @@ import jax.numpy as jnp
 from flax import nnx
 
 from craft.models.mlp import MLP
-from craft.models.representation import Representation
+from craft.models.representation import ExtraCritic, Representation
 
 # Same range as SPiRL's Gaussian clamp (log_sigma in [-10, 2]), applied as a
 # smooth bound so the gradient never vanishes at the clamp; log_std is 0 at
@@ -51,6 +51,26 @@ class GaussianRepresentation(Representation):
             kernel_init=nnx.initializers.normal(0.01),
             rngs=rngs,
         )
+        # Absent for a single critic, so its parameter tree is unchanged.
+        self.critics = nnx.List(
+            [
+                ExtraCritic(observation_dim, config, rngs=rngs, batch_size=batch_size)
+                for _ in range(config["critic_ensemble"] - 1)
+            ]
+        )
+
+    def critic_logits(self, states, z, goals):
+        """Pairwise [B,B] logits of every ensemble member."""
+        return [
+            c.logits(c.embed(z, c.state_features(states)), c.goal(goals), pairwise=True)
+            for c in (self, *self.critics)
+        ]
+
+    def score(self, states, z, goals):
+        """Guidance score: the minimum over the ensemble (reference CRL+AC)."""
+        scores = [super().score(states, z, goals)]
+        scores += [c.score(states, z, goals) for c in self.critics]
+        return jnp.stack(scores).min(0)
 
     def posterior(self, states, actions):
         tokens = self.backbone(states, actions)[:, 1:]

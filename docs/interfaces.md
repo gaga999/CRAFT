@@ -1,7 +1,7 @@
 # Contracts
 
 - Data: observations `[B,O]`, action_chunks `[B,H,A]`, value_goals `[B,O]`
-  (geometric future, CRL), actor_goals `[B,O]` (uniform future, actor). Sampling
+  (geometric future, optionally a two-horizon mixture; CRL), actor_goals `[B,O]` (uniform future, optionally part near; actor). Sampling
   is episode-safe float32; chunks never cross episodes. Worker threads only
   gather; one private RNG plans samples; the checkpointed sampler advances only
   after an accepted update.

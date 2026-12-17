@@ -99,6 +99,75 @@ class CompactTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     OfflineDataset(raw, 3, rng=source().rng, compact=True)
 
+    def test_far_goal_mixture_has_both_horizons_and_stays_in_the_episode(self):
+        length, episodes = 2000, 4
+        n = length * episodes
+        data = {
+            "observations": np.arange(n, dtype=np.float32)[:, None],
+            "next_observations": np.arange(1, n + 1, dtype=np.float32)[:, None],
+            "actions": np.zeros((n, 1), np.float32),
+            "terminals": np.tile(np.eye(length, dtype=np.float32)[-1], episodes),
+        }
+
+        def offsets(**goals):
+            ds = OfflineDataset(data, 5, 0.9, rng=np.random.default_rng(0), **goals)
+            i, value, actor = ds.sample_indices(200000)
+            for goal in (value, actor):
+                self.assertTrue(np.all(goal >= i))
+                np.testing.assert_array_equal(goal // length, i // length)
+            return (value - i + 1)[i % length < length // 4]
+
+        near, mixed = offsets(), offsets(far_fraction=0.5, far_discount=0.99)
+        np.testing.assert_allclose(near.mean(), 10, rtol=0.03)
+        np.testing.assert_allclose(mixed.mean(), 0.5 * 10 + 0.5 * 100, rtol=0.03)
+        # P(offset > 100) = 0.5 * 0.99**100 + 0.5 * 0.9**100.
+        np.testing.assert_allclose((mixed > 100).mean(), 0.183, atol=0.01)
+        ds = OfflineDataset(
+            data,
+            5,
+            0.9,
+            rng=np.random.default_rng(0),
+            actor_near_fraction=1.0,
+            actor_near_discount=0.98,
+        )
+        i, _, actor = ds.sample_indices(200000)
+        np.testing.assert_array_equal(actor // length, i // length)
+        early = i % length < length // 4
+        np.testing.assert_allclose((actor - i + 1)[early].mean(), 50, rtol=0.03)
+        for bad in (
+            {"far_fraction": 1.5},
+            {"far_discount": 1.0},
+            {"actor_near_fraction": -0.1},
+        ):
+            with self.assertRaises(ValueError):
+                OfflineDataset(data, 5, rng=np.random.default_rng(0), **bad)
+
+    def test_grouped_anchors_share_episodes_and_stay_valid(self):
+        lengths = np.array([40, 60, 100])
+        ends = np.cumsum(lengths) - 1
+        n = lengths.sum()
+        data = {
+            "observations": np.zeros((n, 1), np.float32),
+            "next_observations": np.zeros((n, 1), np.float32),
+            "actions": np.zeros((n, 1), np.float32),
+            "terminals": np.isin(np.arange(n), ends).astype(np.float32),
+        }
+        ds = OfflineDataset(
+            data, 5, rng=np.random.default_rng(0), anchors_per_episode=4
+        )
+        i, value, actor = ds.sample_indices(40002)
+        episode = np.searchsorted(ends, i)
+        self.assertEqual(len(i), 40002)
+        self.assertTrue(np.isin(i, ds.valid).all())
+        for group in range(4):
+            np.testing.assert_array_equal(episode[group:40000:4], episode[0:40000:4])
+        for goal in (value, actor):
+            np.testing.assert_array_equal(np.searchsorted(ends, goal), episode)
+        # Anchors stay uniform over the valid starts, as without grouping.
+        counts = np.bincount(i, minlength=n)[ds.valid]
+        np.testing.assert_allclose(counts.mean(), 40002 / len(ds.valid))
+        self.assertLess(counts.std() / counts.mean(), 0.15)
+
     def test_adapter_loads_both_splits_and_closes_env_on_load_failure(self):
         class Env:
             closed = False

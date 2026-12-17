@@ -20,6 +20,15 @@ from craft.utils.logging import Logger
 from craft.utils.random import make_random_engines
 from craft.utils.runs import allocate_session, provenance, write_json
 
+# `data` keys passed through to `OfflineDataset`.
+SAMPLING = (
+    "far_fraction",
+    "far_discount",
+    "anchors_per_episode",
+    "actor_near_fraction",
+    "actor_near_discount",
+)
+
 
 def checkpoint_metadata(agent, config, training_engine, identity, environment):
     return {
@@ -125,12 +134,14 @@ def run_experiment(
             ) or env.action_space.shape != (action_dim,):
                 raise ValueError("Checkpoint/environment dimensions differ")
         else:
+            sampling = {k: config["data"][k] for k in SAMPLING}
             if config["data"]["synthetic"]:
                 data = OfflineDataset(
                     synthetic_dataset(rng=training_engine.numpy("synthetic")),
                     config["agent"]["chunk_length"],
                     config["data"]["discount"],
                     rng=training_engine.numpy("data"),
+                    **sampling,
                 )
             else:
                 env, data, val = make_env_and_datasets(
@@ -141,6 +152,7 @@ def run_experiment(
                     discount=config["data"]["discount"],
                     dataset_dir=config["data"]["directory"],
                     dataset_path=config["data"]["path"],
+                    **sampling,
                 )
             observation_dim = data.data["observations"].shape[-1]
             action_dim = data.data["actions"].shape[-1]
@@ -231,7 +243,8 @@ def run_experiment(
 
         def evaluation_metrics():
             options = dict(config["evaluation"])
-            policy = agent.policy(options.pop("policy"), options.pop("latent"))
+            selection = [options.pop(k) for k in ("policy", "latent", "candidates")]
+            policy = agent.policy(*selection)
             return evaluate_rollouts(policy, env, engine=evaluation_engine, **options)
 
         if evaluate:

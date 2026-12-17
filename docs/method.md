@@ -8,7 +8,7 @@ selected it; anything else is an unvalidated design choice.
 | Choice | Decision | Source / rationale |
 | --- | --- | --- |
 | Critic score | `exp(t) * unit(phi) . unit(psi) + b`, learned `t`, `b` | [SigLIP](https://github.com/google-research/big_vision/blob/main/big_vision/trainers/proj/image_text/siglip.py). Bias absorbs the 1:(B-1) base rate; the sphere gives an angular metric and bounded guidance. |
-| Critic loss | `balanced_binary_nce` (default): `0.5 * (mean_i softplus(-l_ii) + mean_{i!=j} softplus(l_ij))` | Selected by the project's runs over `binary_nce` and `infonce` (team measurement, not recorded in this repository). Weighs positives and negatives equally, so the critic is not dominated by B-1 easy negatives. |
+| Critic loss | `balanced_binary_nce` (default): `0.5 * (mean_i softplus(-l_ii) + mean_{i!=j} softplus(l_ij))` | Selected by the project's runs over `binary_nce` and `infonce` (team measurement, not recorded in this repository). Weighs positives and negatives equally, so the critic is not dominated by B-1 easy negatives. The CVAE cube/scene configs use `binary_nce` ([manipulation tuning](#manipulation-tuning)). |
 | Initialization | `t = 10`; `b = 0` (balanced, InfoNCE) or `-log(B-1)` (`binary_nce`) | Optimal offset for a balanced objective is 0; for binary NCE it is the 1:(B-1) base rate. |
 | Temperature cap | `t = min(exp(log_scale), max_scale)`, `max_scale = 30` | Measured below: a growing `t` made the critic overconfident. CLIP caps its scale for the same reason (at 100). |
 | Weight decay | AdamW, `weight_decay = 0.01` on weight matrices only (`kernel`); none on biases, LayerNorm, positions, `t`, `b`; actor 0 | Train/validation CRL gap below. Unvalidated value; sweep 1e-3 / 1e-2. Decoupled decay acts as lr x wd per step. |
@@ -111,19 +111,21 @@ tasks. Success under these settings is not yet measured.
 - `latent_dim`: 8 for 5-D arm actions (6 free dimensions per token), 4 for 2-D
   pointmaze; unvalidated.
 - Manipulation configs cover all 18 OGBench state-based manipulation datasets
-  and differ only in `target_kl` (above) and encoder width:
+  and take their objective, sampling and execution settings from
+  [manipulation tuning](#manipulation-tuning); encoder widths are:
 
   | Configs | State / goal encoder | Rationale |
   | --- | --- | --- |
   | `cube_single_*` | 128x1 / 128x2 | One object, 28-D state |
-  | `cube_double_*`, `scene_*`, `puzzle_3x3_*`, `puzzle_4x4_*` | 256x3 / 256x4 | Multi-object states |
-  | `cube_{triple,quadruple}_*`, `puzzle_{4x5,4x6}_*` | 512x3 / 512x4 | 3-4 cubes or 20-24 buttons (46-115-D), 3-5x more data; unvalidated |
+  | `cube_double_*`, `scene_noisy`, `puzzle_3x3_*`, `puzzle_4x4_*` | 256x3 / 256x4 | Multi-object states |
+  | `cube_{triple,quadruple}_*`, `puzzle_4x6_*` | 512x3 / 512x4 | 3-4 cubes or 20-24 buttons (46-115-D), 3-5x more data |
+  | `puzzle_4x5_*` (exception) | 512x4 / 512x5 | Larger model, see capacity in manipulation tuning |
+  | `scene_play` (exception) | 512x3 / 512x4 | Same; heads and policy are also 512 wide |
 
-  `discount` stays 0.95 for the 1000-step tasks: with it the critic's pairwise
-  AUC 200 steps ahead was 0.89-0.95 on cube-double and scene while their
-  success was near 0, so the horizon does not limit the cube tasks. Puzzle is
-  horizon-limited (see below); no other discount was run.
-- `discount`: 0.95 for manipulation (reference default); 0.99 for pointmaze
+  `cube_triple_play` also uses 8 action-encoder blocks and 512-wide heads and policy.
+
+- `discount`: 0.95 for manipulation (reference default) except play puzzles,
+  puzzle-4x4-noisy and puzzle-4x6-noisy (0.98, measured); 0.99 for pointmaze
   navigation (OGBench convention for long navigation horizons); unvalidated here.
 - Size: batch 1024, widths 128-512, embedding 128, no critic ensemble. The
   reference uses 512-wide networks and a two-critic minimum.
@@ -208,28 +210,26 @@ the critic and guidance are CRAFT's.
 | Posterior KL target | N(0, I); the prior is fit to detached posteriors and never moves the encoder | SPiRL. Replaced KL(q \|\| learned p) with gradient into the encoder: with nothing fixing the scale, unused dimensions of q and p drifted together to the log-std bound (std 7.4), and the prior chased the codes instead of the codes being regularized |
 | Prior objective | analytic KL(sg q \|\| p) | SPiRL default is the NLL of a detached posterior sample (same expectation up to a constant, higher variance) |
 | Critic input | `mu_q`, not a sample | With a sample, CRL would push `std_q` to 0 against the KL. The guided score re-encodes the executed chunk, which also yields `mu_q` |
-| `kl_weight` | 0.1 locomotion/navigation, 0.01 manipulation (cube, puzzle); per dimension, means over batch and dimensions | Sweep at 200k steps (success, 3 seeds): puzzle 0.01 = 0.74/0.56/0.60 vs 0.1 = 0.30/0.18/0.42; antmaze-large 0.1 = 0.44/0.30/0.52 vs 0.01 = 0.20/0.04/0.02; 0.001 (SPiRL's scale) fails on both (0.10, 0.08): the posterior becomes a deterministic code with one active dimension per action dimension. One seed: antsoccer 0.1 > 0.01 (0.08 vs 0 at 100k); cube_single indifferent. Humanoidmaze, pointmaze, cube_double untested |
+| `kl_weight` | 0.1 locomotion/navigation; per task for manipulation ([tuning](#manipulation-tuning)): mostly 0.01 play, 0.1-1.0 noisy; per dimension, means over batch and dimensions | Sweep at 200k steps (success, 3 seeds): puzzle 0.01 = 0.74/0.56/0.60 vs 0.1 = 0.30/0.18/0.42; antmaze-large 0.1 = 0.44/0.30/0.52 vs 0.01 = 0.20/0.04/0.02; 0.001 (SPiRL's scale) fails on both (0.10, 0.08): the posterior becomes a deterministic code with one active dimension per action dimension. One seed: antsoccer 0.1 > 0.01 (0.08 vs 0 at 100k). Cube/scene: see [manipulation tuning](#manipulation-tuning). Humanoidmaze, pointmaze untested |
 | Actor regularizer | KL(pi \|\| sg p), analytic | SPiRL's policy divergence (`dist.kl_divergence(prior_dist)`, prior detached); SPiRL samples it (10 draws), analytic is exact for diagonal Gaussians. Mode-seeking: the actor may pick one prior mode |
-| `target_kl`, alpha | per dimension (mean over H*Z): manipulation 0.15 play, 0.4 noisy cube/scene, 0.5 noisy puzzle (about 0.5 x KL(q \|\| p) of the data); 0.2 antsoccer and humanoidmaze-large; 0.5 otherwise. Alpha loss `alpha * sg(target - KL)`, log-parameterized, lr 3e-4, initial 1 | SPiRL kitchen: 5 nats summed over 10 latent dimensions; alpha loss and lr from SPiRL. Manipulation values from the measurements below; locomotion values and initial alpha unvalidated |
+| `target_kl`, alpha | per dimension (mean over H*Z): manipulation per task, 0.05 at `kl_weight` 1.0 up to 0.5 at 0.01 (about 0.5 x KL(q \|\| p) of the data on noisy data); 0.2 antsoccer and humanoidmaze-large; 0.5 otherwise. Alpha loss `alpha * sg(target - KL)`, log-parameterized, lr 3e-4, initial 1 | SPiRL kitchen: 5 nats summed over 10 latent dimensions; alpha loss and lr from SPiRL. Manipulation values from the measurements below; locomotion values and initial alpha unvalidated |
 | Score term | `-score / sg(mean\|score\|)`, one reparameterized sample | Same normalization as CRAFT; SPiRL uses a Q-function with SAC |
 | Actor initialization | copy of the prior before the first actor update | SPiRL `PriorInitializedPolicy` |
 | `log_std` bounds | smooth (-10, 2), heads initialized near N(0, I) | SPiRL clamps to [-10, 2]. A random-init log-std head put some dimensions near std e^-5 and made the initial KL ~1e4 |
 | Evaluation | decoded mean of pi; `evaluation.latent=sample` and `evaluation.policy=prior` as standalone evaluations | The decoder is nonlinear, so the mean policy differs from the optimized expectation; `sample_score_drop_val` measures the gap |
 
-Shipped configs share every CVAE setting except `kl_weight` and `target_kl`.
+Locomotion configs share every CVAE setting except `target_kl`.
 CRAFT's per-task `bc_weight` (3 for antsoccer) has no counterpart; the
 analogous knob is `target_kl`. It averages over all H*Z dimensions, including
 inactive ones, so values transfer only between configs with the same
-`kl_weight`, `latent_dim` and `chunk_length` (all manipulation configs: 0.01,
-8, 5); raising `kl_weight` (fewer active dimensions) widens the actor's budget
+`kl_weight`, `latent_dim` and `chunk_length` (manipulation: 8 and 5); raising `kl_weight` (fewer active dimensions) widens the actor's budget
 per active dimension.
 
-Manipulation `target_kl` is 0.5 times the data's own KL(q || p) at
-`kl_weight` 0.01. That KL plateaus by about 100k steps at 0.27-0.33 on play data
+Manipulation `target_kl` started as 0.5 times the data's own KL(q || p) at
+`kl_weight` 0.01 (the table below, all with `balanced_binary_nce`); the
+cube/scene settings were then retuned ([manipulation tuning](#manipulation-tuning)). That KL plateaus by about 100k steps at 0.27-0.33 on play data
 and 0.82-0.85 (cube, scene) or 0.95-0.98 (puzzle) on noisy data, where the
-posterior also encodes per-step action noise. Families without a run (3-4
-cubes, 4x5/4x6 puzzles, cube-single and puzzle-3x3 play) assume the value of
-their data type. Check `target_kl / prior/kl_train` near 0.5 after 100k steps.
+posterior also encodes per-step action noise. Check `target_kl / prior/kl_train` near 0.5 after 100k steps.
 
 Evidence (success at 200k, one seed unless noted). Absolute targets come from
 a relative-target sweep on branch `adaptive-kl` (target = rho * EMA of
@@ -260,6 +260,47 @@ Read order for a failed run: `critic/auc_<k>_val`; `latent/active_fraction_val`,
 vs `target_kl` with `actor/alpha_train`; `actor/score_gain_val` vs
 `prior/score_gain_val` (guidance gain); `actor/action_mse_rel_val`,
 `actor/cycle_mse_rel_val` (leaving the data); then success of actor vs prior.
+
+### Manipulation tuning
+
+Shipped manipulation configs equal the run stored in `runs/best/<task>/`
+(`scripts/update_best.py --table` prints the current comparison with Table 1 of
+[Three Steps at a Time](https://arxiv.org/abs/2608.30640)). Tuning used seed 0
+and 20 episodes per task; the stored results are 50 episodes per task with
+episode seeds not used for selection. One training seed each, so differences
+below about 0.1 are not resolved.
+
+Why the remaining tasks fail is analysed in
+[manipulation_analysis.md](manipulation_analysis.md).
+
+What changed success, with the comparison that showed it:
+
+| Choice | Finding (success before -> after) |
+| --- | --- |
+| Critic horizon | Play puzzles need `discount` 0.98: puzzle-3x3-play 0.18 -> 0.85, puzzle-4x4-play 0.26 -> 0.74 at 200k; `auc_100` jumps from 0.56 to 0.88 within 40k steps. Noisy puzzles collapsed with it (puzzle-3x3-noisy 0.04), but only with 2 action-encoder blocks, which fail on noisy data anyway. With 4 blocks it helps: puzzle-4x6-noisy 0.05 -> 0.27, puzzle-4x4-noisy 0.64 -> 0.74 (confirmed), puzzle-4x5-noisy unchanged (0.20). At 0.95 the policy matches button colours greedily and stops where most buttons agree but eight presses remain. Cubes prefer 0.95: 0.9 gives 0.00-0.03, 0.98 gives 0.11 on cube-double-play (0.61 at 0.95) and 0.07 on cube-double-noisy (0.20), at 100k |
+| Goal mixture (`far_fraction` 0.3, `far_discount` 0.99) | scene-play 0.34 -> 0.42 and the first successes on the unlock task; harmful on cube-double-play (0.44 -> 0.07) |
+| Weight decay 0.3 with `binary_nce` | Puzzle 4x4 and larger memorize (validation critic loss rises from 10k steps); puzzle-4x4-noisy 0.00 -> 0.38. Harmful on puzzle-3x3 (0.85 -> 0.5), whose 512 states need no regularization. Decay 1.0 stops the actor from pressing |
+| Encoder depth 4 vs 2 | Noisy data needs 4 action-encoder blocks: puzzle-3x3-noisy 0.26 -> 0.93 at 200k, puzzle-4x4-noisy 0.27 -> 0.61 at 100k (0.64 confirmed at 220k), puzzle-4x5-noisy 0.02 -> 0.16. Play scene and puzzle-3x3 were better with 2 |
+| Capacity (8 action-encoder blocks, 512x2 heads, embedding 512, 512x4 policy) | puzzle-4x5-noisy 0.16 at 4 blocks -> 0.20, puzzle-4x5-play 0.18 -> 0.20; within seed noise, and all of them solve only the first evaluation task. cube-triple-play 0.09 -> 0.27 at 800k (the largest gain); no gain on cube-triple-noisy, cube-double-noisy (0.22) or puzzle-4x6-noisy at discount 0.95 (0.09). scene-play 0.47 -> 0.50 with 2 action-encoder blocks and 512-wide encoders, heads and policy |
+| `kl_weight` 1.0, `target_kl` 0.05 | Best on cube-double-noisy and scene-noisy (0.20 -> 0.33): the bottleneck removes per-step action noise |
+| Chunk length | 5. On cube-double-play 3 gives 0.10, 10 gives 0.56 against 0.44; 10 fails on cube-double-noisy (0.03) |
+| Execution | Whole chunk open loop instead of 2 steps: cube-double-play 0.42 -> 0.57. Sampled latents or the best of 8 candidates free a policy that hovers: puzzle-4x4-noisy 0.13 -> 0.27, scene-play 0.42 -> 0.53 (0.47 confirmed). Noisy cubes need the mean (0.91 vs 0.79) |
+
+No measured benefit: averaged weights (`policy_ema`), same-episode negatives
+(`anchors_per_episode`), a 512-wide two-critic ensemble on scene. `dot` and
+`cosine` critics were equal within noise. Near actor goals
+(`actor_near_fraction` 0.5) made cube-triple policies reach the right cube but
+success stayed below 0.1. `mixed_precision` (bfloat16 token blocks) did not
+change puzzle-3x3-noisy (0.95 vs 0.93) and saves about 30% of a step;
+`decoder_batch_size` 512 was neutral on cube-double, and may cost success on
+play puzzles (one seed).
+
+`critic/loss_val` is not comparable with `critic/loss_train`: the validation
+split has a tenth of the episodes, so a batch holds ten times more same-episode
+false negatives. Follow its trend, or the AUCs.
+
+Sweeps use `scripts/sweep.py` (vmapped runs in one process, same sampler and
+update as `craft`) and `scripts/evaluate_snapshots.py`.
 
 ## Diagnostics to read before conclusions
 

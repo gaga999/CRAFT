@@ -1,6 +1,5 @@
 """NNX token-wise shared FFNs with periodic residual token-MLP exchange."""
 
-import jax
 import jax.numpy as jnp
 from flax import nnx
 
@@ -21,16 +20,13 @@ class TokenPointwiseLinear(nnx.Module):
         )
 
     def __call__(self, x):
-        return (
-            jax.lax.conv_general_dilated(
-                x,
-                self.kernel[...],
-                window_strides=(1,),
-                padding="VALID",
-                dimension_numbers=("NCW", "WIO", "NCW"),
-            )
-            + self.bias[...][None, :, None]
-        )
+        # Token counts are tiny, so an elementwise product and reduction beats a
+        # width-1 convolution or a matrix product, whose kernel gradient contracts
+        # over batch x width (4-5x slower when several runs are vmapped).
+        mixed = (
+            x[:, :, None, :] * self.kernel[...].astype(x.dtype)[0][None, :, :, None]
+        ).sum(1)
+        return mixed + self.bias[...].astype(x.dtype)[None, :, None]
 
 
 class TokenPointwiseMLP(nnx.Module):
@@ -47,12 +43,12 @@ class TokenPointwiseMLP(nnx.Module):
 
 
 class MixerBlock(nnx.Module):
-    def __init__(self, width, tokens, exchange, *, rngs):
-        self.ffn_norm = nnx.LayerNorm(width, rngs=rngs)
-        self.ffn = MLP(width, (4 * width,), width, rngs=rngs)
+    def __init__(self, width, tokens, exchange, *, dtype=None, rngs):
+        self.ffn_norm = nnx.LayerNorm(width, dtype=dtype, rngs=rngs)
+        self.ffn = MLP(width, (4 * width,), width, dtype=dtype, rngs=rngs)
         self.exchange = exchange
         if exchange:
-            self.token_norm = nnx.LayerNorm(width, rngs=rngs)
+            self.token_norm = nnx.LayerNorm(width, dtype=dtype, rngs=rngs)
             self.token_mlp = TokenPointwiseMLP(tokens, rngs=rngs)
 
     def local(self, x):
@@ -71,7 +67,9 @@ class TokenMixer(nnx.Module):
     Token exchange runs every `exchange_every` blocks and always in the last one.
     """
 
-    def __init__(self, tokens, width, depth, exchange_every, *, rngs):
+    def __init__(
+        self, tokens, width, depth, exchange_every, *, dtype=jnp.float32, rngs
+    ):
         if any(
             type(v) is not int or v < 1 for v in (tokens, width, depth, exchange_every)
         ):
@@ -82,17 +80,21 @@ class TokenMixer(nnx.Module):
                     width,
                     tokens,
                     (i + 1) % exchange_every == 0 or i == depth - 1,
+                    dtype=dtype,
                     rngs=rngs,
                 )
                 for i in range(depth)
             ]
         )
         self.norm = nnx.LayerNorm(width, rngs=rngs)
+        self.dtype = dtype
 
     def __call__(self, x):
+        # Blocks compute in `dtype`; parameters and the output stay float32.
+        x = x.astype(self.dtype)
         for block in self.blocks:
             x = block(x)
-        return self.norm(x)
+        return self.norm(x.astype(jnp.float32))
 
 
 class TokenBackbone(nnx.Module):
@@ -107,6 +109,7 @@ class TokenBackbone(nnx.Module):
         width,
         depth,
         exchange_every,
+        dtype=jnp.float32,
         rngs,
     ):
         self.chunk_length = chunk_length
@@ -116,7 +119,7 @@ class TokenBackbone(nnx.Module):
             nnx.initializers.normal(0.02)(rngs.params(), (1, chunk_length + 1, width))
         )
         self.mixer = TokenMixer(
-            chunk_length + 1, width, depth, exchange_every, rngs=rngs
+            chunk_length + 1, width, depth, exchange_every, dtype=dtype, rngs=rngs
         )
 
     def __call__(self, states, actions):

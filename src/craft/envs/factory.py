@@ -44,6 +44,7 @@ def make_env_and_datasets(
     discount=0.95,
     dataset_dir="data/ogbench",
     dataset_path=None,
+    **goals,
 ):
     env = make_env(name)
     try:
@@ -55,6 +56,7 @@ def make_env_and_datasets(
             discount=discount,
             rng=rng,
             validation_rng=validation_rng,
+            **goals,
         )
         for source in (train, val):
             if source is not None and (
