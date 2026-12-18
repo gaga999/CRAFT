@@ -11,7 +11,9 @@ Gradient ownership (all gradients of one step use pre-update parameters):
 - representation (AdamW, kernels decayed): CRL on phi(mu_q) +
   reconstruction_weight * MSE(D(s, z ~ q), A) + kl_weight * KL(q || N(0, I)).
   As in SPiRL, the fixed N(0, I) sets the latent scale and bottleneck; the
-  learned prior never moves the encoder.
+  learned prior never moves the encoder. `goal_corruption` trains the critic
+  on partly swapped goals. With `shift_weight`, the critic also
+  rejects each positive goal with one object moved a few centimetres.
 - prior: KL(sg q || p). No critic signal ever reaches the prior.
 - actor: -score(s, mu_q(s, D(s, z ~ pi)), g) / sg(mean|score|)
   + sg(alpha) * KL(pi || sg p).
@@ -34,11 +36,15 @@ import optax
 from flax import nnx
 
 from craft.agents.common import FiniteUpdates, all_finite, optimizer
-from craft.losses.contrastive import contrastive_loss, pairwise_auc
+from craft.losses.contrastive import (
+    contrastive_loss,
+    pairwise_auc,
+    shortcut_resistant_loss,
+)
 from craft.losses.kl import gaussian_kl
 from craft.losses.reconstruction import reconstruction_mse
 from craft.models.cvae import GaussianPolicy, GaussianRepresentation, sample
-from craft.models.representation import condition_dim
+from craft.models.representation import condition_dim, unit
 from craft.policies.chunk import actor_condition
 
 STAGES = ("representation", "actor", "joint")
@@ -64,6 +70,55 @@ def mean_kl(q, p):
 def standard_kl(q):
     """`mean_kl(q, N(0, I))` -> [B]."""
     return mean_kl(q, (jnp.zeros_like(q[0]), jnp.zeros_like(q[1])))
+
+
+def noisy_goals(goals, key, scale, spread=0.0):
+    """Add Gaussian noise whose std is drawn per sample from U(0, scale).
+
+    With `spread`, an entry of batch std s gets the factor sqrt(1 - (s / spread)^2):
+    full noise if it never varies, none if it varies by `spread` or more.
+    """
+    level, noise = jax.random.split(key)
+    std = scale * jax.random.uniform(level, (len(goals), 1))
+    if spread:
+        std = std * jnp.sqrt(jnp.maximum(0.0, 1 - goals.var(0) / spread**2))
+    return goals + std * jax.random.normal(noise, goals.shape)
+
+
+def corrupt_goals(goals, key, share, mode):
+    """Replace a random part of a `share` of goals by that of the next row."""
+    pick, low, high = jax.random.split(key, 3)
+    n, d = goals.shape
+    if mode == "segment":
+        ends = jax.random.randint(low, (2, n, 1), 0, d + 1)
+        entry = jnp.arange(d)
+        part = (entry >= ends.min(0)) & (entry < ends.max(0))
+    else:
+        rate = jax.random.uniform(low, (n, 1))
+        part = jax.random.uniform(high, (n, d)) < rate
+    part &= jax.random.uniform(pick, (n, 1)) < share
+    return jnp.where(part, jnp.roll(goals, 1, 0), goals)
+
+
+def shift_object(goals, key, objects, distance, extra=None):
+    """Move one random object of every goal horizontally by a random distance.
+
+    With `extra`, also return the goals moved further along the same direction
+    by another random distance from that range.
+    """
+    start, size, count = objects
+    which, angle, radius, more = jax.random.split(key, 4)
+    n = len(goals)
+    x = start + size * jax.random.randint(which, (n,), 0, count)
+    angle = jax.random.uniform(angle, (n,), maxval=2 * jnp.pi)
+    radius = jax.random.uniform(radius, (n,), minval=distance[0], maxval=distance[1])
+    unit = jnp.stack([jnp.cos(angle), jnp.sin(angle)], 1)
+    rows, cols = jnp.arange(n)[:, None], x[:, None] + jnp.arange(2)
+    near = goals.at[rows, cols].add(radius[:, None] * unit)
+    if extra is None:
+        return near
+    radius = radius + jax.random.uniform(more, (n,), minval=extra[0], maxval=extra[1])
+    return near, goals.at[rows, cols].add(radius[:, None] * unit)
 
 
 class CVAEAgent(FiniteUpdates, nnx.Module):
@@ -106,6 +161,31 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         self.contrastive_symmetric = config["contrastive_symmetric"]
         self.reconstruction_weight = config["reconstruction_weight"]
         self.kl_weight = config["kl_weight"]
+        self.goal_consistency = config["goal_consistency"]
+        self.compares_neighbors = config["goal_consistency"] > 0
+        self.critic_goal_noise = config["critic_goal_noise"]
+        self.policy_goal_noise = config["policy_goal_noise"]
+        self.goal_noise_spread = config["goal_noise_spread"]
+        self.adds_goal_noise = any((self.critic_goal_noise, self.policy_goal_noise))
+        self.negative_hardness = config["negative_hardness"]
+        self.logit_margin = config["logit_margin"]
+        self.logit_decay = config["logit_decay"]
+        self.resists_shortcuts = any(
+            (self.negative_hardness, self.logit_margin, self.logit_decay)
+        )
+        self.goal_corruption = config["goal_corruption"]
+        self.goal_corruption_mode = config["goal_corruption_mode"]
+        self.corrupts_goals = config["goal_corruption"] > 0
+        if config["goal_start"] >= observation_dim:
+            raise ValueError("agent.goal_start leaves no goal entry")
+        self.shift_weight = config["shift_weight"]
+        self.shift_objects = tuple(config["shift_objects"])
+        self.shift_range = tuple(config["shift_range"])
+        self.shift_mode = config["shift_mode"]
+        if self.shift_objects:
+            start, size, count = self.shift_objects
+            if start + size * count > observation_dim:
+                raise ValueError("agent.shift_objects exceeds the observation")
         # Batches are i.i.d., so a prefix is an unbiased subsample; None: all.
         self.decoder_batch_size = config["decoder_batch_size"]
         self.target_kl = config["target_kl"]
@@ -138,17 +218,64 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         """Unweighted CRL, reconstruction and KL(q || N(0, I))."""
         s, a = batch["observations"], batch["action_chunks"]
         q = rep.posterior(s, a)
-        logits = rep.critic_logits(s, q[0], batch["value_goals"])
-        crl = sum(
-            contrastive_loss(
-                x, self.contrastive_loss, symmetric=self.contrastive_symmetric
+        goals = batch["value_goals"]
+        if self.corrupts_goals:
+            goals = corrupt_goals(
+                goals,
+                jax.random.fold_in(key, 2),
+                self.goal_corruption,
+                self.goal_corruption_mode,
             )
-            for x in logits
-        ) / len(logits)
+        if self.adds_goal_noise:
+            goals = noisy_goals(
+                goals,
+                jax.random.fold_in(key, 3),
+                self.critic_goal_noise,
+                self.goal_noise_spread,
+            )
+        logits = rep.critic_logits(s, q[0], goals)
+        if self.resists_shortcuts:
+            loss = partial(
+                shortcut_resistant_loss,
+                hardness=self.negative_hardness,
+                margin=self.logit_margin,
+                decay=self.logit_decay,
+            )
+        else:
+            loss = partial(contrastive_loss, symmetric=self.contrastive_symmetric)
+        crl = sum(loss(x, self.contrastive_loss) for x in logits) / len(logits)
         n = self.decoder_batch_size
         rec = reconstruction_mse(rep.decode(s[:n], sample(q, key)[:n]), a[:n])
         kl = standard_kl(q).mean()
-        return {"crl": crl, "rec": rec, "kl": kl}, q
+        terms = {"crl": crl, "rec": rec, "kl": kl}
+        if self.compares_neighbors:
+            goal, later = batch["value_goals"], batch["neighbor_goals"]
+            cosine = [
+                (unit(c.goal(goal)) * unit(c.goal(later))).sum(-1)
+                for c in (rep, *rep.critics)
+            ]
+            terms["consistency"] = 1 - jnp.stack(cosine).mean()
+        if self.shift_objects:
+            shift = jax.random.fold_in(key, 1)
+            goal = batch["value_goals"]
+            if self.shift_mode == "rank":
+                # Scores must fall with the distance of one object from its goal.
+                near, far = shift_object(
+                    goal, shift, self.shift_objects, self.shift_range, self.shift_range
+                )
+                true, near, far = (
+                    rep.paired_logits(s, q[0], g) for g in (goal, near, far)
+                )
+                rank = jax.nn.softplus(near - true) + jax.nn.softplus(far - near)
+                terms["shift"] = rank.mean()
+            else:
+                shifted = shift_object(
+                    goal, shift, self.shift_objects, self.shift_range
+                )
+                # [members, B] logits of the moved goal; all are negatives.
+                logits = rep.paired_logits(s, q[0], shifted)
+                terms["shift"] = jax.nn.softplus(logits).mean()
+        return terms, q
 
     def representation_objective(self, rep, batch, key):
         terms, q = self.representation_terms(rep, batch, key)
@@ -156,6 +283,8 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             terms["crl"]
             + self.reconstruction_weight * terms["rec"]
             + self.kl_weight * terms["kl"]
+            + self.goal_consistency * terms.get("consistency", 0.0)
+            + self.shift_weight * terms.get("shift", 0.0)
         )
         return loss, (terms, q)
 
@@ -164,9 +293,12 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         rep = self.representation
         return rep.score(states, rep.latent(states, rep.decode(states, z)), goals)
 
-    def actor_terms(self, actor, states, goals, condition, prior, key):
-        """Normalized guidance loss and per-sample KL(pi || prior) [B]."""
-        pi = actor(states, goals, condition)
+    def actor_terms(self, actor, states, goals, condition, prior, key, seen=None):
+        """Normalized guidance loss and per-sample KL(pi || prior) [B].
+
+        `seen`: the goals as the policies read them; the critic scores `goals`.
+        """
+        pi = actor(states, goals if seen is None else seen, condition)
         score = self.guided_score(states, sample(pi, key), goals)
         q_loss = -score.mean() / sg(jnp.abs(score).mean() + 1e-6)
         return q_loss, mean_kl(pi, prior), score
@@ -182,8 +314,16 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             batch["action_chunks"],
             batch["actor_goals"],
         )
-        condition = self.condition(s, goals)
-        prior = sg(self.prior(s, goals, condition))
+        seen = goals
+        if self.adds_goal_noise:
+            seen = noisy_goals(
+                goals,
+                self.rngs.updates(),
+                self.policy_goal_noise,
+                self.goal_noise_spread,
+            )
+        condition = self.condition(s, seen)
+        prior = sg(self.prior(s, seen, condition))
         metrics, grads = {}, {}
         if stage != "actor":
             key = self.rngs.updates()
@@ -193,7 +333,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             )(rep)
             q = sg(q)
             prior_kl, grads["prior"] = nnx.value_and_grad(
-                lambda m: mean_kl(q, m(s, goals, condition)).mean()
+                lambda m: mean_kl(q, m(s, seen, condition)).mean()
             )(self.prior)
             metrics.update(
                 {
@@ -207,19 +347,24 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                     "balance/grad_norm_prior_train": optax.tree.norm(grads["prior"]),
                 }
             )
+            if "consistency" in terms:
+                metrics["critic/goal_consistency_train"] = terms["consistency"]
+            if "shift" in terms:
+                metrics["critic/shift_loss_train"] = terms["shift"]
             if rep.similarity == "cosine":
                 metrics["critic/scale_train"] = rep.temperature()
         if stage != "representation":
             key = self.rngs.updates()
             alpha = self.alpha()
             n = self.decoder_batch_size
-            states, targets, features, reference = jax.tree.map(
-                lambda x: x[:n], (s, goals, condition, prior)
+            states, targets, inputs, features, reference = jax.tree.map(
+                lambda x: x[:n],
+                (s, batch.get("guidance_goals", goals), seen, condition, prior),
             )
 
             def actor_objective(actor):
                 q_loss, kl, score = self.actor_terms(
-                    actor, states, targets, features, reference, key
+                    actor, states, targets, features, reference, key, inputs
                 )
                 return q_loss + sg(alpha) * kl.mean(), (q_loss, kl.mean(), score)
 

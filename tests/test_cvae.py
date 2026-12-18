@@ -15,8 +15,10 @@ from test_agent import FakeEnv, assert_equivalent_training, equal, seeded_source
 from test_runtime import snapshot
 
 from craft.agents import create_agent
+from craft.agents.cvae import corrupt_goals, noisy_goals, shift_object
 from craft.config import load_config
 from craft.experiments import run_experiment
+from craft.losses.contrastive import contrastive_loss, shortcut_resistant_loss
 from craft.losses.kl import gaussian_kl
 from craft.utils.checkpoint import (
     pure_state,
@@ -82,6 +84,141 @@ class KLTests(unittest.TestCase):
         mc = (log_density(z, q) - log_density(z, p)).mean(0)
         np.testing.assert_allclose(gaussian_kl(q, p), mc, rtol=0.02)
         np.testing.assert_allclose(gaussian_kl(q, q), 0.0, atol=1e-7)
+
+
+class ShiftNegativeTests(unittest.TestCase):
+    def test_moves_one_object_within_range_and_nothing_else(self):
+        goals = jnp.zeros((2000, 12))
+        moved = np.asarray(
+            shift_object(goals, jax.random.key(0), (3, 4, 2), (0.4, 1.0))
+        )
+        first = np.linalg.norm(moved[:, 3:5], axis=1)
+        second = np.linalg.norm(moved[:, 7:9], axis=1)
+        self.assertTrue(((first > 0) ^ (second > 0)).all())
+        self.assertAlmostEqual((first > 0).mean(), 0.5, delta=0.05)
+        distance = first + second
+        self.assertGreaterEqual(distance.min(), 0.4 - 1e-6)
+        self.assertLessEqual(distance.max(), 1.0 + 1e-6)
+        self.assertFalse(np.delete(moved, [3, 4, 7, 8], axis=1).any())
+
+    def test_shortcut_resistant_loss(self):
+        logits = 5 * jax.random.normal(jax.random.key(0), (16, 16))
+        for kind in ("binary_nce", "balanced_binary_nce"):
+            plain = contrastive_loss(logits, kind)
+            np.testing.assert_allclose(
+                shortcut_resistant_loss(logits, kind), plain, rtol=1e-5
+            )
+            for term in ("hardness", "margin", "decay"):
+                value = shortcut_resistant_loss(logits, kind, **{term: 0.5})
+                self.assertGreater(float(value), float(plain))
+
+        # Hardness moves gradient from solved to unsolved negatives.
+        def gradient(hardness):
+            return jax.grad(
+                lambda x: shortcut_resistant_loss(
+                    x, "balanced_binary_nce", hardness=hardness
+                )
+            )(jnp.array([[5.0, 2.0, -2.0]] * 3))[0]
+
+        ratio = [float(g[1] / g[2]) for g in (gradient(0.0), gradient(1.0))]
+        self.assertGreater(ratio[1], 10 * ratio[0])
+        with self.assertRaises(ValueError):
+            shortcut_resistant_loss(logits, "infonce")
+
+    def test_goal_noise_is_bounded_per_sample_and_optional(self):
+        goals = jnp.zeros((4000, 50))
+        np.testing.assert_array_equal(noisy_goals(goals, jax.random.key(0), 0.0), goals)
+        std = np.asarray(noisy_goals(goals, jax.random.key(0), 2.0)).std(1)
+        self.assertLess(std.max(), 2.0 * 1.5)
+        np.testing.assert_allclose(std.mean(), 1.0, rtol=0.05)
+        # Spread-aware: entries of std 0, 0.4 and 0.6 against a spread of 0.5.
+        wide = jnp.array([[0.0, 0.4, 0.6]]) * jnp.tile(
+            jnp.array([[1.0], [-1]]), (2000, 1)
+        )
+        added = noisy_goals(wide, jax.random.key(1), 1.0, 0.5) - wide
+        rms = np.sqrt(np.square(added).mean(0))
+        np.testing.assert_allclose(rms / rms[0], [1, 0.6, 0], atol=0.05)
+        base = load_config(SMOKE)["agent"]
+        for key in ("critic_goal_noise", "policy_goal_noise"):
+            agent = cvae_agent({**base, key: 1.0})
+            metrics = agent.update(seeded_source()[0].sample(4))
+            self.assertTrue(bool(metrics["numerics/finite"]))
+
+    def test_goal_consistency_pulls_neighbors_together(self):
+        base = load_config(SMOKE)["agent"]
+        batch = seeded_source()[0].sample(4)
+        batch["neighbor_goals"] = batch["value_goals"] + 0.5
+        distance = []
+        for weight in (0.01, 30.0):
+            agent = cvae_agent({**base, "goal_consistency": weight})
+            for _ in range(30):
+                metrics = agent.update(batch)
+            distance.append(float(metrics["critic/goal_consistency_train"]))
+        self.assertTrue(0 <= distance[1] < distance[0])
+
+    def test_goal_corruption_swaps_parts_of_the_chosen_share(self):
+        goals = jnp.repeat(jnp.arange(4000.0)[:, None], 8, 1)
+        for mode in ("segment", "entries"):
+            out = np.asarray(corrupt_goals(goals, jax.random.key(0), 0.5, mode))
+            swapped = out != np.asarray(goals)
+            np.testing.assert_array_equal(
+                out, np.where(swapped, np.roll(goals, 1, 0), goals)
+            )
+            # Half the rows are chosen; some of those draw an empty part.
+            self.assertTrue(0.3 < swapped.any(1).mean() <= 0.52)
+            self.assertTrue((swapped.mean(0) > 0.05).all())
+            same = corrupt_goals(goals, jax.random.key(0), 0.0, mode)
+            np.testing.assert_array_equal(same, goals)
+        steps = np.abs(np.diff(swapped.astype(int), axis=1)).sum(1)
+        self.assertGreater(steps.max(), 2)
+
+    def test_hidden_goal_entries_never_reach_critic_or_policies(self):
+        base = load_config(SMOKE)["agent"]
+        agent = cvae_agent({**base, "goal_start": 2, "critic_ensemble": 2})
+        s = jax.random.normal(jax.random.key(0), (4, 6))
+        g = jax.random.normal(jax.random.key(1), (4, 6))
+        hidden, visible = g.at[:, :2].add(5.0), g.at[:, 2].add(5.0)
+        rep = agent.representation
+        z = jnp.zeros((4, base["chunk_length"], base["latent_dim"]))
+        for read in (
+            lambda x: agent.actor(s, x)[0],
+            lambda x: agent.prior(s, x)[0],
+            lambda x: rep.goal(x),
+            lambda x: rep.critics[0].goal(x),
+            lambda x: rep.score(s, z, x),
+        ):
+            np.testing.assert_array_equal(read(g), read(hidden))
+            self.assertFalse(np.array_equal(read(g), read(visible)))
+
+    def test_term_is_logged_changes_only_the_representation_loss(self):
+        base = load_config(SMOKE)["agent"]
+        shift = {**base, "shift_weight": 1.0, "shift_objects": [2, 2, 2]}
+        batch = seeded_source()[0].sample(4)
+        for mode in ("negative", "rank"):
+            agents = [cvae_agent(c) for c in (base, {**shift, "shift_mode": mode})]
+            metrics = [a.update(batch) for a in agents]
+            self.assertNotIn("critic/shift_loss_train", metrics[0])
+            self.assertTrue(np.isfinite(float(metrics[1]["critic/shift_loss_train"])))
+            for key in ("critic/loss_train", "decoder/rec_train", "actor/kl_train"):
+                np.testing.assert_allclose(metrics[0][key], metrics[1][key], rtol=1e-5)
+            states = [jax.tree.leaves(pure_state(a.representation)) for a in agents]
+            self.assertFalse(
+                all(np.array_equal(x, y) for x, y in zip(*states, strict=True))
+            )
+
+    def test_ranked_shift_moves_further_along_the_same_direction(self):
+        goals = jnp.zeros((64, 8))
+        near, far = shift_object(
+            goals, jax.random.key(0), (2, 3, 2), (0.2, 0.5), (0.1, 0.3)
+        )
+        a, b = (np.asarray(x) for x in (near, far))
+        moved = np.abs(a).sum(1) > 0
+        self.assertTrue(moved.all())
+        np.testing.assert_array_equal(np.abs(a) > 0, np.abs(b) > 0)
+        ra, rb = (np.linalg.norm(x, axis=1) for x in (a, b))
+        self.assertTrue(((ra >= 0.2 - 1e-6) & (ra <= 0.5 + 1e-6)).all())
+        self.assertTrue(((rb - ra >= 0.1 - 1e-6) & (rb - ra <= 0.3 + 1e-6)).all())
+        np.testing.assert_allclose((a * b).sum(1), ra * rb, rtol=1e-5)
 
 
 class CVAEAgentTests(unittest.TestCase):
@@ -376,6 +513,17 @@ class CVAEConfigTests(unittest.TestCase):
             "agent.kl_weight=-1",
             "agent.kl_weight=nan",
             "agent.policy_inputs=[goal]",
+            "agent.shift_weight=1.0",
+            "agent.goal_start=-1",
+            "agent.logit_margin=-1",
+            "agent.policy_goal_noise=-1",
+            "agent.goal_consistency=1.0",
+            "data.goal_neighbor_steps=5",
+            "agent.goal_corruption=1.5",
+            "agent.goal_corruption_mode=arm",
+            "agent.shift_objects=[0,1,1]",
+            "agent.shift_range=[1.0,0.4]",
+            "agent.shift_mode=far",
             "agent.method=vae",
             "init.modules=[decoder]",
             "evaluation.policy=decoder",

@@ -132,12 +132,31 @@ class CompactTests(unittest.TestCase):
         )
         i, _, actor = ds.sample_indices(200000)
         np.testing.assert_array_equal(actor // length, i // length)
+        ds = OfflineDataset(
+            data,
+            5,
+            0.9,
+            rng=np.random.default_rng(0),
+            goal_neighbor_steps=20,
+            guidance_goal_steps=30,
+        )
+        plan = ds.sample_indices(200000)
+        gap = plan[3] - plan[1]
+        self.assertEqual((gap.min(), gap.max()), (0, 20))
+        np.testing.assert_array_equal(plan[3] // length, plan[0] // length)
+        batch = ds.gather(plan)
+        np.testing.assert_array_equal(batch["neighbor_goals"][:, 0], plan[3] + 1)
+        np.testing.assert_array_equal(batch["guidance_goals"][:, 0], plan[4] + 1)
+        gap = plan[4] - plan[2]
+        self.assertEqual((gap.min(), gap.max()), (0, 30))
+        np.testing.assert_array_equal(plan[4] // length, plan[0] // length)
         early = i % length < length // 4
         np.testing.assert_allclose((actor - i + 1)[early].mean(), 50, rtol=0.03)
         for bad in (
             {"far_fraction": 1.5},
             {"far_discount": 1.0},
             {"actor_near_fraction": -0.1},
+            {"goal_neighbor_steps": -1},
         ):
             with self.assertRaises(ValueError):
                 OfflineDataset(data, 5, rng=np.random.default_rng(0), **bad)

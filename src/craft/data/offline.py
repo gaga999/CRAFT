@@ -19,6 +19,8 @@ class OfflineDataset:
         anchors_per_episode=1,
         actor_near_fraction=0.0,
         actor_near_discount=0.98,
+        goal_neighbor_steps=0,
+        guidance_goal_steps=0,
     ):
         if type(chunk_length) is not int or chunk_length < 1 or not 0 < discount < 1:
             raise ValueError("Require positive chunk length and discount in (0, 1)")
@@ -32,6 +34,15 @@ class OfflineDataset:
             raise ValueError(
                 "Require actor_near_fraction in [0, 1], actor_near_discount in (0, 1)"
             )
+        for steps in (goal_neighbor_steps, guidance_goal_steps):
+            if type(steps) is not int or steps < 0:
+                raise ValueError("Goal neighbor steps must be integers >= 0")
+        self.goal_neighbor_steps = goal_neighbor_steps
+        self.guidance_goal_steps = guidance_goal_steps
+        # Batch entries of the optional index rows after (state, value, actor).
+        self.extra_goals = ("neighbor_goals",) * bool(goal_neighbor_steps) + (
+            "guidance_goals",
+        ) * bool(guidance_goal_steps)
         self.actor_near_fraction = actor_near_fraction
         self.actor_near_discount = actor_near_discount
         self.data = dict(data)
@@ -144,7 +155,16 @@ class OfflineDataset:
             near = rng.random(batch_size) < self.actor_near_fraction
             offset = rng.geometric(1 - self.actor_near_discount, batch_size)
             actor_offset = np.where(near, np.minimum(offset, remaining), actor_offset)
-        return i, i + value_offset - 1, i + actor_offset - 1
+        plan = i, i + value_offset - 1, i + actor_offset - 1
+        if self.goal_neighbor_steps:
+            # A state shortly after the critic goal, for the goal consistency loss.
+            later = rng.integers(1, self.goal_neighbor_steps + 1, batch_size)
+            plan += (i + np.minimum(value_offset + later, remaining) - 1,)
+        if self.guidance_goal_steps:
+            # The critic scores the actor against a state 0..K steps after its goal.
+            later = rng.integers(0, self.guidance_goal_steps + 1, batch_size)
+            plan += (i + np.minimum(actor_offset + later, remaining) - 1,)
+        return plan
 
     def _grouped_anchors(self, batch_size, rng):
         """Anchors in groups from one episode, uniform within it.
@@ -179,7 +199,7 @@ class OfflineDataset:
         return self.gather((i, goals, goals), include_actor_goals=False)
 
     def gather(self, indices, *, include_actor_goals=True):
-        i, value_indices, actor_indices = indices
+        i, value_indices, actor_indices, *extra = indices
         future = (
             self.data["observations"]
             if self.compact
@@ -192,6 +212,8 @@ class OfflineDataset:
             "action_chunks": self.data["actions"][i[:, None] + self._chunk_offsets],
             "value_goals": future[value_indices + shift],
         }
+        for name, rows in zip(self.extra_goals, extra):
+            batch[name] = future[rows + shift]
         if include_actor_goals:
             batch["actor_goals"] = future[actor_indices + shift]
         return batch

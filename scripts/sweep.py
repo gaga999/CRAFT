@@ -3,7 +3,9 @@
     python scripts/sweep.py JOBS --out runs/sweep/r1 --steps 300000
 
 JOBS lines: `<name> <config> [key=value ...]`. Members are vmapped, so they must
-share every array shape and static setting; the dataset, goal sampling, `seed`, `agent.{kl_weight,target_kl,reconstruction_weight}` may differ.
+share every array shape and static setting; the dataset, goal sampling, `seed` and
+`agent.{kl_weight,target_kl,reconstruction_weight,shift_weight,
+goal_corruption,weight_decay}` may differ.
 Each member uses the sampler, initialization and update of `craft --config`, and
 writes an ordinary run directory whose checkpoints `scripts/evaluate.py`
 accepts. Evaluation is external: every `train.eval_interval` steps a
@@ -24,6 +26,7 @@ import numpy as np
 from flax import nnx
 
 from craft.agents import create_agent
+from craft.agents.common import transform
 from craft.agents.cvae import CVAEAgent
 from craft.config import load_config, upgrade_saved_config
 from craft.data.loading import load_ogbench_datasets
@@ -37,7 +40,19 @@ from craft.utils.logging import Logger
 from craft.utils.random import make_random_engines
 from craft.utils.runs import allocate_session, provenance, write_json
 
-SCALARS = ("kl_weight", "target_kl", "reconstruction_weight")
+SHORTCUT = ("negative_hardness", "logit_margin", "logit_decay")
+SCALARS = (
+    "kl_weight",
+    "target_kl",
+    "reconstruction_weight",
+    "shift_weight",
+    "goal_corruption",
+    "goal_consistency",
+    "critic_goal_noise",
+    "policy_goal_noise",
+    *SHORTCUT,
+)
+TRACED = (*SCALARS, "weight_decay")  # per member; everything else is static
 
 
 def with_scalars(agent, values):
@@ -120,7 +135,7 @@ class Member:
         )
 
     def indices(self, count):
-        """[count, 3, B] (state, value goal, actor goal) rows, in sampler order."""
+        """[count, 3+, B] (state, value goal, actor goal, *extra_goals) rows, in sampler order."""
         n = self.config["data"]["batch_size"]
         plan = np.stack(
             [np.stack(self.data.sample_indices(n)) for _ in range(count)]
@@ -138,27 +153,39 @@ class Member:
         )
 
 
-def gather(arrays, plan, chunk_length):
-    s, g, w = plan
+def gather(arrays, plan, chunk_length, extra_goals):
+    s, g, w, *extra = plan
     offsets = jnp.arange(chunk_length)
-    return {
+    batch = {
         "observations": arrays["observations"][s],
         "action_chunks": arrays["actions"][s[:, None] + offsets],
         "value_goals": arrays["observations"][g],
         "actor_goals": arrays["observations"][w],
     }
+    for name, rows in zip(extra_goals, extra):
+        batch[name] = arrays["observations"][rows]
+    return batch
 
 
-@functools.partial(jax.jit, static_argnames=("graph", "chunk_length"), donate_argnums=1)
-def train_chunk(graph, states, scalars, arrays, plans, *, chunk_length):
+@functools.partial(
+    jax.jit,
+    static_argnames=("graph", "chunk_length", "adamw", "extra"),
+    donate_argnums=1,
+)
+def train_chunk(graph, states, scalars, arrays, plans, *, chunk_length, adamw, extra):
+    learning_rate, max_grad_norm = adamw
+
     def one(state, values, batch):
         agent = nnx.merge(graph, state)
+        agent.representation_optimizer.tx = transform(
+            learning_rate, values["weight_decay"], max_grad_norm
+        )
         metrics, finite = with_scalars(agent, values).train_step(batch, "joint")
         with_scalars(agent, dict.fromkeys(SCALARS, 0.0))
         return nnx.state(agent), (metrics, finite)
 
     def body(states, plan):
-        batches = [gather(a, p, chunk_length) for a, p in zip(arrays, plan)]
+        batches = [gather(a, p, chunk_length, extra) for a, p in zip(arrays, plan)]
         batch = jax.tree.map(lambda *x: jnp.stack(x), *batches)
         return jax.vmap(one)(states, scalars, batch)
 
@@ -204,17 +231,30 @@ def main():
     environment = provenance()
     scalars = {
         k: jnp.array([m.config["agent"][k] for m in members], jnp.float32)
-        for k in SCALARS
+        for k in TRACED
     }
+    shared = members[0].config["agent"]
+    adamw = (shared["learning_rate"], shared["max_grad_norm"])
     chunk_length = members[0].config["agent"]["chunk_length"]
     # Graph definitions hold optimizer closures, which never compare equal; the
     # agent settings and array shapes determine everything else.
     static = [
-        {k: v for k, v in m.config["agent"].items() if k not in SCALARS}
-        for m in members
+        {k: v for k, v in m.config["agent"].items() if k not in TRACED} for m in members
     ]
+    # These terms are compiled in or out for all members together.
+    switches = {
+        (
+            m.config["agent"]["goal_corruption"] > 0,
+            m.config["agent"]["goal_consistency"] > 0,
+            any(m.config["agent"][f"{k}_goal_noise"] for k in ("critic", "policy")),
+            any(m.config["agent"][k] for k in SHORTCUT),
+        )
+        for m in members
+    }
+    if len({m.data.extra_goals for m in members}) > 1:
+        raise ValueError("Members differ in their optional goal rows")
     batch_sizes = {m.config["data"]["batch_size"] for m in members}
-    if any(s != static[0] for s in static) or len(batch_sizes) > 1:
+    if any(s != static[0] for s in static) or len(batch_sizes) > 1 or len(switches) > 1:
         raise ValueError("Members differ in architecture or a static setting")
     first = {int(m.agent.step[...]) for m in members}
     if len(first) > 1:
@@ -248,7 +288,14 @@ def main():
                 # Checkpoints store sampler state: never sample past a boundary.
                 pending = pool.submit(plan)
             states, metrics, finite = train_chunk(
-                graph, states, scalars, device, plans, chunk_length=chunk_length
+                graph,
+                states,
+                scalars,
+                device,
+                plans,
+                chunk_length=chunk_length,
+                adamw=adamw,
+                extra=members[0].data.extra_goals,
             )
             if step % 1000 == 0 and not bool(finite.all()):
                 raise FloatingPointError(f"Nonfinite update near {step}: {finite}")

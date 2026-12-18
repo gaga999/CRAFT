@@ -285,6 +285,9 @@ What changed success, with the comparison that showed it:
 | `kl_weight` 1.0, `target_kl` 0.05 | Best on cube-double-noisy and scene-noisy (0.20 -> 0.33): the bottleneck removes per-step action noise |
 | Chunk length | 5. On cube-double-play 3 gives 0.10, 10 gives 0.56 against 0.44; 10 fails on cube-double-noisy (0.03) |
 | Execution | Whole chunk open loop instead of 2 steps: cube-double-play 0.42 -> 0.57. Sampled latents or the best of 8 candidates free a policy that hovers: puzzle-4x4-noisy 0.13 -> 0.27, scene-play 0.42 -> 0.53 (0.47 confirmed). Noisy cubes need the mean (0.91 vs 0.79) |
+| Spread-aware goal noise ([below](#goal-side-training-options)) | puzzle-3x3-play 82.0 -> 97.2 (noise 0.5, spread 0.5, weight decay 0.1); scene-play 50.4 -> 63.2 (noise 1.0, spread 1.0, 300k); part of scene-noisy 33.2 -> 47.2. Confirmed results |
+| Goal consistency (weight 1, K = 40) | cube-double-noisy 21.6 -> 35.2 at 100k (confirmed); with goal noise, scene-noisy 47.2. No gain on cube-triple-noisy (0.00-0.01 over 400k, cosine critic) |
+| Shift negatives (layout-aware, [below](#goal-side-training-options)) | cube-triple-noisy critic "placed over 5 cm off" 0.77 -> 0.94-1.00; success at most 0.06 at 400k (tuning seeds). Not in a shipped config |
 
 No measured benefit: averaged weights (`policy_ema`), same-episode negatives
 (`anchors_per_episode`), a 512-wide two-critic ensemble on scene. `dot` and
@@ -294,6 +297,30 @@ success stayed below 0.1. `mixed_precision` (bfloat16 token blocks) did not
 change puzzle-3x3-noisy (0.95 vs 0.93) and saves about 30% of a step;
 `decoder_batch_size` 512 was neutral on cube-double, and may cost success on
 play puzzles (one seed).
+
+Also no gain, on puzzle and cube: loss-level shortcut remedies
+(`negative_hardness`, `logit_margin`, `logit_decay`), random goal corruption
+(`goal_corruption`, which lowered multi-press accuracy), guidance goals shifted
+in time (`guidance_goal_steps`, 0.09-0.13), smaller `target_kl` on scene-noisy
+(0.27 / 0.20 vs 0.39), and interpolating actor and prior on scene.
+
+### Goal-side training options
+
+Evaluation is never changed: the policy always receives the full OGBench goal
+observation, as in the reference code and the OGBench baselines (neither masks,
+noises or augments goals). These options act only on training batches. In
+order of intervention strength:
+
+| Option (config keys) | What it does | Why |
+| --- | --- | --- |
+| Spread-aware goal noise (`critic_goal_noise`, `policy_goal_noise`, `goal_noise_spread`) | Adds Gaussian noise to training goals, per-sample std ~ U(0, scale). An entry with batch std `s` gets the factor `sqrt(1 - (s/spread)^2)`, so entries that barely vary in the data are noised most. Layout-free | Evaluation goals of puzzle-3x3-play have a random gripper yaw (cos 0.1 ± 0.7) that play data never shows (0.86 ± 0.17); their nearest-data distance is 0.85 against 0.26 within the data. Noise on low-spread entries teaches critic and policy to ignore them |
+| Goal consistency (`goal_consistency`, `data.goal_neighbor_steps` K) | Adds `1 - cos(psi(g), psi(g'))`, where `g'` is a state up to K steps later in the same trajectory (slow features). Layout-free | The arm changes within K steps, the objects mostly do not, so the goal embedding implicitly down-weights the arm |
+| Shift negatives (`shift_objects` [start, size, count], `shift_range`, `shift_mode`, `shift_weight`) | Moves one object of the critic goal horizontally by `shift_range`. `negative`: the moved goal is a negative. `rank`: true goal > moved by r > moved by r + r' (both from the range) | The noisy-cube critic cannot separate "placed" from "5 cm off". Needs the observation layout (object position entries), so it is the strongest intervention and is reported separately |
+| Goal masking (`goal_start`) | Hides the goal entries before `goal_start` (the arm) from critic and policies | Diagnostic only: equivalent to OGBench's separate `-oraclerep` setting, not comparable with Table 1. puzzle-3x3-play reached 100% with it; results are kept in `runs/final_masked`, not `runs/best` |
+
+`negative` shift negatives push every moved goal down equally, so the critic
+loses the order between 10 and 20 cm (0.39-0.75 correct); `rank` keeps it
+(0.87-0.95) and still separates 0 from 5 cm (0.88-0.97).
 
 `critic/loss_val` is not comparable with `critic/loss_train`: the validation
 split has a tenth of the episodes, so a batch holds ten times more same-episode

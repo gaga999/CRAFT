@@ -28,7 +28,7 @@ agent:
   # beta of KL(q(z|s,A) || N(0, I)), per latent dimension (docs/method.md#manipulation-tuning).
   kl_weight: 0.01
   learning_rate: 0.0003
-  weight_decay: 0.01
+  weight_decay: 0.1
   max_grad_norm: 10.0
   # Prior p(z|s,g) (BC) and actor pi(z|s,g) (guided) share this architecture.
   # policy_inputs: subset of [goal_embedding, state_embedding] (detached).
@@ -46,6 +46,9 @@ agent:
   target_kl: 0.25
   initial_alpha: 1.0
   alpha_learning_rate: 0.0003
+  critic_goal_noise: 0.5
+  policy_goal_noise: 0.5
+  goal_noise_spread: 0.5
 data:
   name: puzzle-3x3-play-v0
   directory: data/ogbench
@@ -59,7 +62,7 @@ data:
 train:
   stages:
     - name: joint
-      steps: 600000
+      steps: 100000
   log_interval: 1000
   eval_interval: 100000
   save_interval: 50000
@@ -68,8 +71,8 @@ evaluation:
   execution_length: 5
   # policy: actor | prior (BC baseline); latent: mean | sample.
   policy: actor
-  latent: mean
-  candidates: 8
+  latent: sample
+  candidates: 1
 init:
   checkpoint: null
   modules: [representation, prior, actor]

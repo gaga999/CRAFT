@@ -45,6 +45,9 @@ agent:
   target_kl: 0.05
   initial_alpha: 1.0
   alpha_learning_rate: 0.0003
+  decoder_batch_size: 512
+  goal_consistency: 1.0
+  mixed_precision: true
 data:
   name: cube-double-noisy-v0
   directory: data/ogbench
@@ -55,10 +58,12 @@ data:
   workers: 2
   prefetch_batches: 4
   device_prefetch: 2
+  actor_near_fraction: 0.5
+  goal_neighbor_steps: 40
 train:
   stages:
     - name: joint
-      steps: 200000
+      steps: 100000
   log_interval: 1000
   eval_interval: 100000
   save_interval: 50000
@@ -67,7 +72,7 @@ evaluation:
   execution_length: 5
   # policy: actor | prior (BC baseline); latent: mean | sample.
   policy: actor
-  latent: mean
+  latent: sample
 init:
   checkpoint: null
   modules: [representation, prior, actor]

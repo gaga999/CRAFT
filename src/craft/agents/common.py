@@ -28,14 +28,16 @@ def kernel_mask(params):
     return jax.tree_util.tree_map_with_path(is_kernel, params)
 
 
+def transform(learning_rate, weight_decay, max_grad_norm):
+    return optax.chain(
+        optax.clip_by_global_norm(max_grad_norm),
+        optax.adamw(learning_rate, weight_decay=weight_decay, mask=kernel_mask),
+    )
+
+
 def optimizer(module, learning_rate, weight_decay, max_grad_norm):
     return nnx.Optimizer(
-        module,
-        optax.chain(
-            optax.clip_by_global_norm(max_grad_norm),
-            optax.adamw(learning_rate, weight_decay=weight_decay, mask=kernel_mask),
-        ),
-        wrt=nnx.Param,
+        module, transform(learning_rate, weight_decay, max_grad_norm), wrt=nnx.Param
     )
 
 

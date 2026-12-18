@@ -33,6 +33,22 @@ def sample(distribution, key):
     return mean + jnp.exp(log_std) * jax.random.normal(key, mean.shape, mean.dtype)
 
 
+def visible_goal(goals, start):
+    """Goals with the entries before `start` zeroed."""
+    return goals.at[..., :start].set(0) if start else goals
+
+
+class ExtraGoalCritic(ExtraCritic):
+    """An ensemble member that reads the same goal entries as the first critic."""
+
+    def __init__(self, observation_dim, config, *, rngs, batch_size):
+        super().__init__(observation_dim, config, rngs=rngs, batch_size=batch_size)
+        self.goal_start = config["goal_start"]
+
+    def goal(self, goals):
+        return super().goal(visible_goal(goals, self.goal_start))
+
+
 class GaussianRepresentation(Representation):
     """CRAFT representation whose latent is the posterior mean (no LayerNorm).
 
@@ -44,6 +60,7 @@ class GaussianRepresentation(Representation):
         super().__init__(
             observation_dim, action_dim, config, rngs=rngs, batch_size=batch_size
         )
+        self.goal_start = config["goal_start"]
         # Small init: log_std starts near 0 (std 1) for every token.
         self.log_std_projection = nnx.Linear(
             config["action_encoder_width"],
@@ -54,10 +71,15 @@ class GaussianRepresentation(Representation):
         # Absent for a single critic, so its parameter tree is unchanged.
         self.critics = nnx.List(
             [
-                ExtraCritic(observation_dim, config, rngs=rngs, batch_size=batch_size)
+                ExtraGoalCritic(
+                    observation_dim, config, rngs=rngs, batch_size=batch_size
+                )
                 for _ in range(config["critic_ensemble"] - 1)
             ]
         )
+
+    def goal(self, goals):
+        return super().goal(visible_goal(goals, self.goal_start))
 
     def critic_logits(self, states, z, goals):
         """Pairwise [B,B] logits of every ensemble member."""
@@ -65,6 +87,15 @@ class GaussianRepresentation(Representation):
             c.logits(c.embed(z, c.state_features(states)), c.goal(goals), pairwise=True)
             for c in (self, *self.critics)
         ]
+
+    def paired_logits(self, states, z, goals):
+        """Logits of matching rows, one row per ensemble member -> [E,B]."""
+        return jnp.stack(
+            [
+                c.logits(c.embed(z, c.state_features(states)), c.goal(goals))
+                for c in (self, *self.critics)
+            ]
+        )
 
     def score(self, states, z, goals):
         """Guidance score: the minimum over the ensemble (reference CRL+AC)."""
@@ -88,6 +119,7 @@ class GaussianPolicy(nnx.Module):
 
     def __init__(self, observation_dim, condition_dim, config, *, rngs):
         self.shape = (config["chunk_length"], config["latent_dim"])
+        self.goal_start = config["goal_start"]
         self.network = MLP(
             2 * observation_dim + condition_dim,
             (config["policy_width"],) * config["policy_depth"],
@@ -100,6 +132,7 @@ class GaussianPolicy(nnx.Module):
         )
 
     def __call__(self, states, goals, condition=None):
+        goals = visible_goal(goals, self.goal_start)
         parts = [states, goals] + ([] if condition is None else [condition])
         out = self.network(jnp.concatenate(parts, -1))
         mean, raw = jnp.split(out.reshape(states.shape[0], *self.shape, 2), 2, -1)

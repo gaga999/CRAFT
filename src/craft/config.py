@@ -81,6 +81,41 @@ class CVAEAgentConfig:
     # beta of KL(q || N(0, I)), per dimension against MSE. Task-dependent:
     # see docs/method.md (0.1 locomotion/navigation, 0.01 manipulation).
     kl_weight: float = 0.1
+    # Gaussian noise on training goals, for goals outside the training data such as
+    # evaluation goals with an unseen arm pose. The same noise scale applies to all
+    # entries; every sample draws it uniformly from [0, value], observation units.
+    critic_goal_noise: float = 0.0
+    policy_goal_noise: float = 0.0
+    # Spread-aware noise: entries whose std over the batch is s get the factor
+    # sqrt(1 - (s / value)^2), and none from s = value on. The less an entry varies in
+    # the data, the less the data constrain the response to it. 0: factor 1 for all.
+    goal_noise_spread: float = 0.0
+    # Loss-level remedies for a critic that relies on one easy group of inputs;
+    # see losses/contrastive.py::shortcut_resistant_loss. 0 disables each.
+    negative_hardness: float = 0.0
+    logit_margin: float = 0.0
+    logit_decay: float = 0.0
+    # Weight of 1 - cos between the embeddings of a critic goal and of a state up
+    # to data.goal_neighbor_steps later in its trajectory. Entries that change at
+    # every step lose influence; those that persist keep it (slow features).
+    goal_consistency: float = 0.0
+    # Share of critic training goals in which a random part is replaced by the
+    # same part of another goal of the batch, so that no single group of entries
+    # suffices to tell goals apart: "segment" (random contiguous range) or
+    # "entries" (random subset). Uses no knowledge of the observation layout.
+    goal_corruption: float = 0.0
+    goal_corruption_mode: str = "segment"
+    # Diagnostic only (privileged layout knowledge). First goal entry the critic and policies read; earlier ones are zeroed. 19
+    # hides the arm in manipulation, whose success depends on the objects only.
+    goal_start: int = 0
+    # Diagnostic only (privileged). Extra critic negatives: the positive goal with one object moved. Weight of
+    # that term; the objects' [first index, entries per object, count] in the
+    # observation (x, y first); and the moved distance range, observation units.
+    shift_weight: float = 0.0
+    shift_objects: list[int] = field(default_factory=list)
+    shift_range: list[float] = field(default_factory=lambda: [0.4, 1.0])
+    # negative: every moved goal is a negative; rank: true > moved r > moved r + r'.
+    shift_mode: str = "negative"
     learning_rate: float = 0.0003
     weight_decay: float = 0.01
     max_grad_norm: float = 10.0
@@ -129,6 +164,11 @@ class DataConfig:
     # instead of uniformly over the rest of the episode.
     actor_near_fraction: float = 0.0
     actor_near_discount: float = 0.98
+    # Reach of the neighbor state that agent.goal_consistency compares with.
+    goal_neighbor_steps: int = 0
+    # While the policy reads its goal g, the critic guides it toward a state up to
+    # this many steps after g: only what persists there is worth reaching.
+    guidance_goal_steps: int = 0
     workers: int = 2
     prefetch_batches: int = 4
     device_prefetch: int = 2
@@ -274,6 +314,35 @@ def _validate_cvae(config):
         finite_float(config[key], f"agent.{key}")
     for key in ("kl_weight", "policy_weight_decay"):
         finite_float(config[key], f"agent.{key}", strict=False)
+    for key in ("critic_goal_noise", "policy_goal_noise", "goal_noise_spread"):
+        finite_float(config[key], f"agent.{key}", strict=False)
+    finite_float(config["goal_consistency"], "agent.goal_consistency", strict=False)
+    loss_terms = ("negative_hardness", "logit_margin", "logit_decay")
+    for key in loss_terms:
+        finite_float(config[key], f"agent.{key}", strict=False)
+    if any(config[key] for key in loss_terms) and (
+        config["contrastive_loss"] == "infonce" or config["contrastive_symmetric"]
+    ):
+        raise ValueError(f"agent.{{{','.join(loss_terms)}}} need one-sided binary NCE")
+    finite_float(config["goal_corruption"], "agent.goal_corruption", strict=False)
+    if config["goal_corruption"] > 1:
+        raise ValueError("agent.goal_corruption must be in [0, 1]")
+    if config["goal_corruption_mode"] not in ("segment", "entries"):
+        raise ValueError("agent.goal_corruption_mode must be segment or entries")
+    positive_int(config["goal_start"], "agent.goal_start", 0)
+    finite_float(config["shift_weight"], "agent.shift_weight", strict=False)
+    if config["shift_weight"] and len(config["shift_objects"]) != 3:
+        raise ValueError("agent.shift_weight needs shift_objects [start, size, count]")
+    for value, least in zip(config["shift_objects"], (0, 2, 1)):
+        positive_int(value, "agent.shift_objects", least)
+    if len(config["shift_range"]) != 2:
+        raise ValueError("agent.shift_range must be [low, high]")
+    finite_float(config["shift_range"][0], "agent.shift_range low")
+    finite_float(config["shift_range"][1], "agent.shift_range high")
+    if config["shift_range"][0] > config["shift_range"][1]:
+        raise ValueError("agent.shift_range must be [low, high]")
+    if config["shift_mode"] not in ("negative", "rank"):
+        raise ValueError("agent.shift_mode must be negative or rank")
     finite_float(config["policy_ema"], "agent.policy_ema", strict=False)
     if config["policy_ema"] >= 1:
         raise ValueError("agent.policy_ema must be in [0, 1)")
@@ -331,6 +400,20 @@ LEGACY_CVAE_DEFAULTS = {
     "policy_ema": 0.0,
     "mixed_precision": False,
     "decoder_batch_size": None,
+    "critic_goal_noise": 0.0,
+    "policy_goal_noise": 0.0,
+    "goal_noise_spread": 0.0,
+    "negative_hardness": 0.0,
+    "logit_margin": 0.0,
+    "logit_decay": 0.0,
+    "goal_consistency": 0.0,
+    "goal_corruption": 0.0,
+    "goal_corruption_mode": "segment",
+    "goal_start": 0,
+    "shift_weight": 0.0,
+    "shift_objects": [],
+    "shift_range": [0.4, 1.0],
+    "shift_mode": "negative",
 }
 LEGACY_DATA_DEFAULTS = {
     "far_fraction": 0.0,
@@ -338,6 +421,8 @@ LEGACY_DATA_DEFAULTS = {
     "anchors_per_episode": 1,
     "actor_near_fraction": 0.0,
     "actor_near_discount": 0.98,
+    "goal_neighbor_steps": 0,
+    "guidance_goal_steps": 0,
 }
 LEGACY_EVALUATION_DEFAULTS = {"policy": "actor", "latent": "mean", "candidates": 1}
 
@@ -422,6 +507,14 @@ def validate_config(config):
         finite_float(config["data"][discount], f"data.{discount}")
         if config["data"][share] > 1 or config["data"][discount] >= 1:
             raise ValueError(f"data.{share} must be <= 1 and data.{discount} < 1")
+    for key in ("goal_neighbor_steps", "guidance_goal_steps"):
+        positive_int(config["data"][key], f"data.{key}", 0)
+    if bool(config["agent"].get("goal_consistency")) != bool(
+        config["data"]["goal_neighbor_steps"]
+    ):
+        raise ValueError(
+            "Set agent.goal_consistency and data.goal_neighbor_steps together"
+        )
     positive_int(config["data"]["anchors_per_episode"], "data.anchors_per_episode")
     if not config["train"]["stages"]:
         raise ValueError("At least one training stage is required")

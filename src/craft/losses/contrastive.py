@@ -23,6 +23,36 @@ def _infonce(logits):
     return -jnp.diag(jax.nn.log_softmax(logits, axis=-1)).mean()
 
 
+def shortcut_resistant_loss(logits, kind, *, hardness=0.0, margin=0.0, decay=0.0):
+    """Binary NCE that keeps learning from pairs an easy feature already separates.
+
+    With one strongly predictive input group, most negatives are solved by it and
+    the remaining inputs receive little gradient. No term reads the inputs:
+    hardness  weighs the negatives of a row by softmax(hardness * logit), detached
+              (hard-negative sampling, Robinson et al. 2021a);
+    margin    lowers positive and raises negative logits by a constant (implicit
+              feature modification for dot-product critics, Robinson et al. 2021b);
+    decay     penalizes squared logits (spectral decoupling, Pezeshki et al. 2021).
+    All zero gives the plain loss.
+    """
+    if kind not in ("binary_nce", "balanced_binary_nce"):
+        raise ValueError("Shortcut-resistant terms need a binary NCE loss")
+    n = logits.shape[0]
+    eye = jnp.eye(n, dtype=bool)
+    positives = jnp.diag(logits)
+    weights = jax.nn.softmax(
+        jnp.where(eye, -jnp.inf, hardness * jax.lax.stop_gradient(logits)), axis=-1
+    )
+    pos = -jax.nn.log_sigmoid(positives - margin).mean()
+    neg = (weights * -jax.nn.log_sigmoid(-(logits + margin))).sum(-1).mean()
+    size = 0.5 * (
+        jnp.square(positives).mean() + (weights * jnp.square(logits)).sum(-1).mean()
+    )
+    if kind == "balanced_binary_nce":
+        return 0.5 * (pos + neg) + decay * size
+    return pos + (n - 1) * neg + decay * size
+
+
 def contrastive_loss(logits, kind, *, symmetric=False):
     if kind == "binary_nce":
         fn = _binary_nce
