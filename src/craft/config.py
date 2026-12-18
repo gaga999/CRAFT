@@ -146,6 +146,7 @@ class TrainConfig:
     log_interval: int = 1000
     eval_interval: int = 50000
     save_interval: int = 10000
+    keep_snapshots: bool = False
 
 
 @dataclass
@@ -354,7 +355,14 @@ def upgrade_saved_config(config):
         agent = {**LEGACY_CVAE_DEFAULTS, **agent}
     evaluation = {**LEGACY_EVALUATION_DEFAULTS, **config["evaluation"]}
     data = {**LEGACY_DATA_DEFAULTS, **config["data"]}
-    return {**config, "agent": agent, "data": data, "evaluation": evaluation}
+    train = {"keep_snapshots": False, **config["train"]}
+    return {
+        **config,
+        "agent": agent,
+        "data": data,
+        "evaluation": evaluation,
+        "train": train,
+    }
 
 
 def load_config(path, overrides=()):
@@ -433,6 +441,8 @@ def validate_config(config):
         raise ValueError("Training schedule exceeds int32 step capacity")
     for key in ("log_interval", "eval_interval", "save_interval"):
         positive_int(config["train"][key], f"train.{key}")
+    if type(config["train"].get("keep_snapshots", False)) is not bool:
+        raise ValueError("train.keep_snapshots must be a bool")
     for key in ("episodes", "execution_length", "candidates"):
         positive_int(config["evaluation"][key], f"evaluation.{key}")
     if config["evaluation"]["execution_length"] > config["agent"]["chunk_length"]:

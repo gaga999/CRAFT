@@ -248,6 +248,36 @@ class RuntimeTests(unittest.TestCase):
             ]
             self.assertEqual([row["step"] for row in rows], [2, 3])
 
+    def test_periodic_snapshots_retain_earlier_steps_across_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            c = self.config(directory)
+            c["train"].update(save_interval=1, keep_snapshots=True)
+            run = run_experiment(c, max_steps=2)
+            self.assertEqual(
+                {path.name for path in run.glob("snapshot-*.msgpack")},
+                {"snapshot-1.msgpack", "snapshot-2.msgpack"},
+            )
+            first = run / "snapshot-1.msgpack"
+            before = first.read_bytes()
+            self.assertEqual(json.loads(read_checkpoint(first)["run_state"])["step"], 1)
+            self.assertEqual(
+                json.loads(read_checkpoint(run / "checkpoint.msgpack")["run_state"])[
+                    "step"
+                ],
+                2,
+            )
+
+            c = load_config(run / "config.yaml")
+            resumed = run_experiment(c, checkpoint=first)
+            self.assertEqual(first.read_bytes(), before)
+            self.assertEqual(
+                {path.name for path in resumed.glob("snapshot-*.msgpack")},
+                {"snapshot-2.msgpack", "snapshot-3.msgpack"},
+            )
+            for step in (2, 3):
+                payload = read_checkpoint(resumed / f"snapshot-{step}.msgpack")
+                self.assertEqual(json.loads(payload["run_state"])["step"], step)
+
     def test_init_from_checkpoint_starts_a_new_run_with_fresh_optimizers(self):
         with tempfile.TemporaryDirectory() as directory:
             source = run_experiment(self.config(directory), max_steps=2)

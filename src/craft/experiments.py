@@ -254,9 +254,11 @@ def run_experiment(
             )
             return session
 
+        latest_checkpoint = session / "checkpoint.msgpack"
+
         def save():
             save_checkpoint(
-                session / "checkpoint.msgpack",
+                latest_checkpoint,
                 agent=agent,
                 run_state=checkpoint_metadata(
                     agent, config, training_engine, identity, environment
@@ -282,6 +284,12 @@ def run_experiment(
                 logger.log(metrics, step=step)
             if step % config["train"]["save_interval"] == 0:
                 save()
+                if config["train"].get("keep_snapshots", False):
+                    # save_checkpoint atomically replaces the latest file, so
+                    # its next write leaves this archived inode intact.
+                    (session / f"snapshot-{step}.msgpack").hardlink_to(
+                        latest_checkpoint
+                    )
 
         try:
             train_offline(
