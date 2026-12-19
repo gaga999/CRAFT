@@ -206,7 +206,9 @@ class ChunkActor(nnx.Module):
 
     `output_space` (`agent.actor_output`) selects the only difference:
     "latent": z_hat [B,H,Z] on the encoder's latent set, executed via the decoder;
-    "action": A_hat [B,H,A] in (-1, 1) via tanh, executed directly.
+    "action": A_hat [B,H,A] in (-1, 1) via tanh, executed directly or, with
+    `execution` "reconstructed" (`agent.action_execution`), as
+    D(s, E(s, A_hat)) (policies/chunk.py).
     Backbone, widths and inputs are shared; the last layer's width follows the
     output. `condition` is the detached representation features named by
     `actor_inputs`; the actor never updates the representation.
@@ -214,6 +216,7 @@ class ChunkActor(nnx.Module):
 
     def __init__(self, observation_dim, action_dim, config, *, rngs):
         self.output_space = config["actor_output"]
+        self.execution = config["action_execution"]
         width = config["latent_dim"] if self.output_space == "latent" else action_dim
         self.shape = (config["chunk_length"], width)
         self.network = MLP(

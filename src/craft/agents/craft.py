@@ -10,9 +10,11 @@ Gradient ownership:
 - actor optimizer: normalized critic score + (optionally advantage-weighted,
   optionally variance-normalized) BC. actor_output "latent": with guidance
   "reencoded" the score is that of the executed chunk, E(s, D(s, z_hat)).
-  actor_output "action": the score is E(s, A_hat) (no decoder). BC compares
-  the actor's latent (z_hat, or E(s, A_hat)) with the dataset latent, or its
-  executed chunk (D(s, z_hat), or A_hat) with the dataset chunk
+  actor_output "action": the score is E(s, A_hat) (no decoder), or with
+  action_execution "reconstructed" that of the executed chunk
+  E(s, D(s, E(s, A_hat))). BC compares the actor's latent (z_hat, or
+  E(s, A_hat)) with the dataset latent, its executed chunk (D(s, z_hat),
+  A_hat, or D(s, E(s, A_hat))) with the dataset chunk
   (`bc_space`; "output" is the actor's own space). Score and BC are
   differentiated THROUGH fixed representation weights; representation
   features fed to the actor are detached. The decoder and its reconstruction
@@ -131,16 +133,20 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
     def actor_views(self, representation, actor, states, output):
         """(executed chunk, actor latent, scored latent) of an actor output.
 
-        The actor latent is z_hat, or E(s, A_hat) for the action output.
-        "latent" guidance scores z_hat itself; otherwise the executed chunk
-        (decoded latent, or the action output) is re-encoded and scored.
+        The actor latent is z_hat, or E(s, A_hat) for the action output; the
+        re-encoded chunk is E(s, executed chunk) (for a directly executed
+        action output the actor latent itself). "latent" guidance scores
+        z_hat itself; otherwise the re-encoded chunk is scored.
         """
         executed = executed_chunk(representation, actor, states, output)
-        if actor.output_space == "latent" and self.guidance == "latent":
-            return executed, output, output
         reencoded = representation.latent(states, executed)
-        latent = output if actor.output_space == "latent" else reencoded
-        return executed, latent, reencoded
+        if actor.output_space == "action":
+            if actor.execution == "direct":
+                return executed, reencoded, reencoded
+            latent = representation.latent(states, output)
+            return executed, latent, reencoded
+        scored = output if self.guidance == "latent" else reencoded
+        return executed, output, scored
 
     def guided_score(self, representation, states, output, goals):
         """Critic score of an actor output under the TRUE state."""
@@ -397,6 +403,12 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
             metrics["actor/score_executed"] = score_executed.mean()
             metrics["actor/latent_mse"] = reconstruction_mse(output, z)
             metrics["actor/cycle_mse"] = reconstruction_mse(z_cycle, output)
+        elif actor.execution == "reconstructed":
+            # How far the round trip moves the actor's chunk, and how far its
+            # latent E(s, A_hat) lies off the encoder's image (as cycle_mse).
+            actor_latent = rep.latent(s, output)
+            metrics["actor/execution_shift"] = reconstruction_mse(actions_hat, output)
+            metrics["actor/cycle_mse"] = reconstruction_mse(z_cycle, actor_latent)
         if self.bc_weighting == "advantage":
             metrics["actor/weight_mean"] = actor_info["weight_mean"]
             metrics["actor/weight_clipped"] = actor_info["weight_clipped"]

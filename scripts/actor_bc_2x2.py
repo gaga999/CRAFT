@@ -61,12 +61,17 @@ def run_overrides(variant, seed, representation, extra, tag=""):
 
 
 def objective(agent):
-    """Actor objective of a run: q+bc, bc only or q only (+ non-default guidance)."""
+    """Actor objective of a run: q+bc, bc only or q only (+ non-default settings)."""
     guidance = agent.get("guidance", "reencoded")
-    if guidance == "none":
-        return "bc only"
-    label = "q only" if agent["bc_weight"] == 0 else "q+bc"
-    return label if guidance == "reencoded" else f"{label} ({guidance} guidance)"
+    label = "bc only" if guidance == "none" else "q+bc"
+    if agent["bc_weight"] == 0:
+        label = "q only"
+    notes = [f"{guidance} guidance"] if guidance not in ("reencoded", "none") else []
+    if agent["bc_weight"] not in (0, 1):
+        notes.append(f"bc_weight {agent['bc_weight']:g}")
+    if agent.get("action_execution", "direct") != "direct":
+        notes.append(f"{agent['action_execution']} action execution")
+    return f"{label} ({', '.join(notes)})" if notes else label
 
 
 def run_cell(agent):

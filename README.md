@@ -115,6 +115,7 @@ features. See [contracts](docs/interfaces.md) and [method decisions](docs/method
 | `guidance` | `reencoded` (default), `latent`, `none` | Critic term: score of the re-encoded executed chunk, of `z_hat` itself (exploitable ablation), or none (BC only; the score is a metric under stop-gradient; needs `bc_weighting: none`) |
 | `actor_output` | `latent` (default), `action` | Actor generates `z_hat` for the decoder, or the tanh action chunk directly (BC on dataset chunks; not with `guidance: latent`). See [actor-output ablation](#actor-output-ablation) |
 | `bc_space` | `output` (default), `action`, `latent` | BC on the executed chunk vs the dataset chunk (`action`), or on the actor latent (`z_hat`, or `E(s, A_hat)` for the action output) vs the dataset latent (`latent`); `output` is the actor's own space. See [BC-space ablation](#actor-bc-2x2-ablation) |
+| `action_execution` | `direct` (default), `reconstructed` | Action output only: execute `A_hat`, or its reconstruction `D(s, E(s, A_hat))` in training (critic score `E(s, D(s, E(s, A_hat)))`, action-space BC) and evaluation alike; latent BC stays on `E(s, A_hat)`. See [round-trip analysis](analysis/action_roundtrip/report.md) |
 | `bc_normalization` | `none` (default), `variance` | Divide BC by the batch data variance of its target space, so `bc_weight` means the same in both spaces |
 | `bc_weighting` | `none` (default), `advantage` | Per-sample BC weight `w = min(exp(advantage_beta * A), advantage_max_weight)`, `A = (score(s, z_data, g) - baseline) / sg(mean abs score)` |
 | `advantage_baseline` | `actor` (default), `batch` | `actor`: the actor's own guided score per sample. `batch`: the batch-mean dataset score, which mixes states and goals and so also favours easy goals |
@@ -182,6 +183,18 @@ uv run python scripts/actor_bc_2x2.py summarize
 Pass extra overrides after `--`, and use `--tag` to give each sweep its own
 run names, e.g. BC only: `--tag bconly -- agent.guidance=none`. Run
 `scripts/actor_bc_2x2.py {launch,summarize} --help` for the other flags.
+
+Follow-ups (one seed, one run per command; see
+[design](docs/method.md#actor-bc-2x2-ablation)): BC-weight sweeps for cells A and B,
+and the encoder-decoder round trip for cell B
+([analysis](analysis/action_roundtrip/report.md)).
+
+```bash
+L="uv run --extra cuda python scripts/actor_bc_2x2.py launch --gpus 0"
+$L --variants A --tag bcw3 -- agent.bc_weight=3.0     # also bcw10, bcw30
+$L --variants B --tag bcw0.3 -- agent.bc_weight=0.3   # also bcw3, bcw10
+$L --variants B --tag recon -- agent.action_execution=reconstructed
+```
 
 ## CVAE baseline
 

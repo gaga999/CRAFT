@@ -22,7 +22,11 @@
   inference: `latent` regresses `z_hat` or `latent(s, A_hat)` on `sg(z)`,
   `action` regresses the executed chunk on the dataset chunk;
   `bc_normalization: variance` divides it by the batch data variance of its
-  target. `guidance: none` leaves the critic term out of the actor loss; the
+  target. `action_execution: reconstructed` (action output) executes
+  `decode(s, latent(s, A_hat))` in training and evaluation: the critic scores
+  its re-encoding, action-space BC compares it with the dataset chunk, latent
+  BC stays on `latent(s, A_hat)`, and gradients pass the fixed round trip.
+  `guidance: none` leaves the critic term out of the actor loss; the
   score is computed under stop-gradient for metrics only.
 - Ownership: CRL updates encoder, state/goal encoders, head, `t`, `b`;
   reconstruction updates encoder and decoder; actor loss updates only the actor.

@@ -20,9 +20,12 @@ def generate(representation, actor, states, goals, inputs):
 
 
 def executed_chunk(representation, actor, states, output):
-    """The action chunk an actor output executes: decoded latent or itself."""
+    """The action chunk an actor output executes: decoded latent, the action
+    chunk itself, or its reconstruction D(s, E(s, A_hat))."""
     if actor.output_space == "latent":
         return representation.decode(states, output)
+    if actor.execution == "reconstructed":
+        return representation.decode(states, representation.latent(states, output))
     return output
 
 

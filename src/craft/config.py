@@ -34,6 +34,10 @@ class AgentConfig:
     actor_depth: int = 3
     actor_inputs: list[str] = field(default_factory=list)
     actor_output: str = "latent"
+    # Action output only: execute the chunk itself ("direct") or its encoder-
+    # decoder reconstruction D(s, E(s, A_hat)) ("reconstructed"), in training
+    # (critic and action-space BC) and evaluation alike.
+    action_execution: str = "direct"
     # Critic term: "reencoded" (score of the executed chunk), "latent" (score of
     # z_hat) or "none" (BC only; the score is computed for metrics only).
     guidance: str = "reencoded"
@@ -385,10 +389,17 @@ def _validate_craft(config):
         "bc_normalization": ("none", "variance"),
         "bc_weighting": ("none", "advantage"),
         "advantage_baseline": ("actor", "batch"),
+        "action_execution": ("direct", "reconstructed"),
     }
     for key, allowed in choices.items():
         if config[key] not in allowed:
             raise ValueError(f"agent.{key} must be one of {allowed}")
+    if config["action_execution"] != "direct" and (
+        config["actor_output"] != "action"
+    ):
+        raise ValueError(
+            "agent.action_execution=reconstructed executes D(s, E(s, A_hat)) of an action output: it needs actor_output=action"
+        )
     if config["actor_output"] == "action" and config["guidance"] == "latent":
         raise ValueError(
             "agent.guidance=latent scores the actor's latent, which agent.actor_output=action does not produce; use guidance=reencoded"
@@ -409,6 +420,7 @@ LEGACY_AGENT_DEFAULTS = {
     "bc_normalization": "none",
     "contrastive_loss": "binary_nce",
     "contrastive_symmetric": False,
+    "action_execution": "direct",
 }
 
 
