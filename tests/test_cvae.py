@@ -1,6 +1,7 @@
 """Numerical, gradient-ownership, RNG and lifecycle contracts of the CVAE agent."""
 
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,7 +17,8 @@ from test_runtime import snapshot
 
 from craft.agents import create_agent
 from craft.config import load_config
-from craft.experiments import run_experiment
+from craft.experiments import check_restore, run_experiment
+from craft.losses.action_prior import action_nll
 from craft.losses.kl import gaussian_kl
 from craft.utils.checkpoint import (
     pure_state,
@@ -93,6 +95,79 @@ class CVAEAgentTests(unittest.TestCase):
 
     def setUp(self):
         self.a = nnx.clone(self.initial)
+
+    def test_action_prior_density_and_boundary_gradients(self):
+        a = jnp.array([-1.0, -0.5, 0.0, 0.5, 1.0])
+        zeros = jnp.zeros_like(a)
+        nll, (dm, ds) = jax.value_and_grad(lambda m, s: action_nll(a, (m, s)), (0, 1))(
+            zeros, zeros
+        )
+        inside = np.arctanh(np.asarray(a[1:-1], dtype=float))
+
+        tail = 0.5 * math.erfc(math.atanh(0.999) / math.sqrt(2))
+        expected = (
+            np.sum(
+                0.5 * (inside**2 + np.log(2 * np.pi))
+                + np.log1p(-(np.asarray(a[1:-1]) ** 2))
+            )
+            - 2 * math.log(tail)
+        ) / 5
+        np.testing.assert_allclose(nll, expected, rtol=1e-5)
+        self.assertTrue(np.isfinite([dm, ds]).all())
+        self.assertGreater(dm[0], 0)
+        self.assertLess(dm[-1], 0)
+
+    def test_action_training_and_inference(self):
+        agent = cvae_agent(dict(self.c, actor_output="action"))
+        s, goals = self.b["observations"], self.b["actor_goals"]
+        before = pure_state(agent)
+        metrics = agent.update(self.b, stage="representation")
+        self.assertTrue(metrics["numerics/finite"])
+        self.assertIn("prior/nll_train", metrics)
+        after = pure_state(agent)
+        self.a.update(self.b, stage="representation")
+        for left, right in zip(
+            jax.tree.leaves(pure_state(self.a.representation)),
+            jax.tree.leaves(after["representation"]),
+            strict=True,
+        ):
+            np.testing.assert_allclose(left, right, atol=1e-6)
+        for group, fields in OWNED.items():
+            for field in fields:
+                self.assertEqual(equal(before[field], after[field]), group == "actor")
+        metrics = agent.update(self.b, stage="actor")
+        self.assertTrue(metrics["numerics/finite"])
+        self.assertAlmostEqual(float(metrics["actor/kl_train"]), 0.0, places=5)
+        self.assertGreater(metrics["balance/grad_norm_actor_train"], 0)
+        final = pure_state(agent)
+        for group, fields in OWNED.items():
+            for field in fields:
+                self.assertEqual(
+                    equal(after[field], final[field]), group == "representation"
+                )
+        key = jax.random.key(4)
+
+        def score(a):
+            rep = agent.representation
+            return rep.score(s, rep.latent(s, a), goals)
+
+        for source in ("actor", "prior"):
+            mu = getattr(agent, source)(s, goals)[0]
+            self.assertEqual(mu.shape, (4, 5, 2))
+            mean = agent.policy(source)(s, goals)
+            np.testing.assert_allclose(mean, jnp.tanh(mu), atol=1e-6)
+            best = agent.policy(source, "mean", 3)(s, goals, key)
+            self.assertTrue((score(best) >= score(mean) - 1e-5).all())
+            for n in (1, 3):
+                policy = agent.policy(source, "sample", n)
+                sample = policy(s, goals, key)
+                np.testing.assert_array_equal(sample, policy(s, goals, key))
+                self.assertTrue((abs(sample) <= 1).all())
+                self.assertFalse(equal(sample, policy(s, goals, jax.random.key(5))))
+        val = agent.validation_metrics(self.b, key, {})
+        self.assertIn("prior/nll_val", val)
+        self.assertNotIn("actor/cycle_mse_rel_val", val)
+        self.assertTrue(all(np.isfinite(v) for v in val.values()))
 
     def test_critic_reads_only_the_goal_free_posterior_mean(self):
         rep = self.a.representation
@@ -351,6 +426,19 @@ class CVAEAgentTests(unittest.TestCase):
         self.assertEqual(set(first), VALIDATION_METRICS | {"critic/auc_5_val"})
         self.assertTrue(all(np.isfinite(v) for v in first.values()), first)
 
+    def test_action_checkpoint_continuation(self):
+        config = dict(self.c, actor_output="action")
+        agent = cvae_agent(config)
+        agent.update(self.b)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "cp"
+            save_checkpoint(path, agent=agent, run_state={})
+            other = cvae_agent(config, seed=42)
+            restore_checkpoint(path, agent=other)
+            agent.update(self.b)
+            other.update(self.b)
+            self.assertTrue(equal(pure_state(agent), pure_state(other)))
+
     def test_checkpoint_round_trip(self):
         self.a.update(self.b)
         with tempfile.TemporaryDirectory() as d:
@@ -365,10 +453,57 @@ class CVAEAgentTests(unittest.TestCase):
 
 
 class CVAEConfigTests(unittest.TestCase):
+    def test_paired_action_configs(self):
+        dims = {
+            "cube_single_play": 28,
+            "cube_double_play": 37,
+            "cube_triple_play": 46,
+            "puzzle_3x3_noisy": 55,
+            "puzzle_4x4_noisy": 83,
+            "puzzle_4x4_play": 83,
+            "puzzle_4x6_play": 115,
+        }
+
+        def count(config, obs):
+            def rollout_params():
+                engine, _ = make_random_engines(0)
+                agent = create_agent(obs, 5, config, rngs=engine.jax, batch_size=1024)
+                modules = [agent.actor]
+                if config["actor_output"] == "latent":
+                    modules.append(agent.representation.decoder)
+                return [nnx.state(m, nnx.Param) for m in modules]
+
+            return sum(x.size for x in jax.tree.leaves(jax.eval_shape(rollout_params)))
+
+        for name, obs in dims.items():
+            with self.subTest(name=name):
+                old = load_config(f"configs/experiment/{name}.yaml")
+                new = load_config(f"configs/cvae_action/{name}.yaml")
+                self.assertEqual(new["agent"]["actor_output"], "action")
+                self.assertEqual(old["agent"]["actor_output"], "latent")
+                ratio = count(new["agent"], obs) / count(old["agent"], obs)
+                self.assertAlmostEqual(ratio, 1, delta=0.0022)
+                for field in ("actor_output", "policy_depth", "policy_width"):
+                    del new["agent"][field], old["agent"][field]
+                self.assertNotEqual(new.pop("output_dir"), old.pop("output_dir"))
+                self.assertEqual(old, new)
+
+    def test_legacy_cvae_restore_defaults_to_latent(self):
+        saved = load_config(SMOKE)
+        del saved["agent"]["actor_output"]
+        metadata = {"config": saved, "step": 0}
+        check_restore(load_config(SMOKE), metadata, evaluate=False)
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            check_restore(
+                load_config(SMOKE, ["agent.actor_output=action"]),
+                metadata,
+                evaluate=True,
+            )
+
     def test_invalid_cvae_configs_fail(self):
         for override in (
             "agent.bc_weight=1.0",
-            "agent.actor_output=latent",
+            "agent.actor_output=invalid",
             "agent.latent_noise=0.2",
             "agent.actor_init=decoder",
             "agent.target_kl=0",
@@ -427,6 +562,12 @@ class CVAERuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = run_experiment(self.config(directory), max_steps=2)
             checkpoint = source / "checkpoint.msgpack"
+            for field in ("actor", "prior"):
+                mismatch = self.config(directory, "mismatch")
+                mismatch["agent"]["actor_output"] = "action"
+                mismatch["init"].update(checkpoint=str(checkpoint), modules=[field])
+                with self.assertRaisesRegex(ValueError, "actor_output"):
+                    run_experiment(mismatch)
             # A copied actor is kept, not overwritten by the prior copy.
             c = self.config(directory, "child")
             c["init"]["checkpoint"] = str(checkpoint)

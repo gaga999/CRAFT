@@ -341,8 +341,20 @@ class RuntimeTests(unittest.TestCase):
                 ),
             ):
                 destination = run_experiment(
-                    config, checkpoint=run / "checkpoint.msgpack", evaluate=True
+                    config,
+                    checkpoint=run / "checkpoint.msgpack",
+                    evaluate=True,
+                    evaluation_seed=777,
                 )
+            self.assertEqual(
+                json.loads((destination / "metadata.json").read_text())[
+                    "evaluation_seed"
+                ],
+                777,
+            )
+            self.assertEqual(
+                load_config(destination / "config.yaml")["seed"], config["seed"]
+            )
             self.assertTrue(env.closed)
             self.assertEqual(before, snapshot(run))
             self.assertNotEqual(run, destination)

@@ -76,6 +76,7 @@ def allocate_session(
     allow_code_change=False,
     checkpoint_sha256=None,
     initialization=None,
+    evaluation_seed=None,
 ):
     root = Path(config["output_dir"]).expanduser().resolve()
     token = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
@@ -122,6 +123,8 @@ def allocate_session(
         "initialization": initialization,
     }
     source_root = Path(__file__).resolve().parents[3]
+    if mode == "evaluate":
+        metadata["evaluation_seed"] = evaluation_seed
     with zipfile.ZipFile(
         path / "source.zip", "w", compression=zipfile.ZIP_DEFLATED
     ) as archive:

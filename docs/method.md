@@ -306,3 +306,32 @@ update as `craft`) and `scripts/evaluate_snapshots.py`.
 
 Success alone is insufficient. The [README metrics table](../README.md#metrics)
 lists what each logged metric diagnoses; also compare multiple seeds and compute.
+
+## Direct-action CVAE
+
+With `actor_output: action`, the posterior, decoder, reconstruction objective
+and contrastive critic still train on the original chunks. Actor and prior
+each predict a diagonal Gaussian over `H × action_dim` coordinates. Following
+[SAC Appendix C](https://arxiv.org/abs/1801.01290) and the
+[Spinning Up implementation](https://github.com/openai/spinningup/blob/master/spinup/algos/pytorch/sac/core.py),
+apply tanh after reparameterized sampling. The existing evaluation field
+`latent: mean` executes tanh of the Gaussian mean, while `sample` draws
+before tanh. Best-of-N ranks the re-encoded actions. Neither policy calls
+the decoder in action mode.
+
+The prior fits demonstrations by mean negative log likelihood over batch,
+time and action coordinates. Interior log densities use the inverse tanh
+and subtract log(1 − a²). Exact endpoints occur in OGBench, where the
+inverse diverges. We treat values at or beyond ±0.999 as censored and use
+the Gaussian probability of the corresponding tail beyond atanh(±0.999).
+This threshold is an unvalidated modeling choice. Track `prior/nll_train`
+and `prior/nll_val` in place of posterior-to-prior KL. Latent cycle error
+does not apply.
+
+The actor maximizes the same normalized score of the re-encoded chunk
+with adaptive alpha and a detached prior. The common invertible tanh
+preserves KL, so the analytic Gaussian KL is exact before squashing.
+The average now spans H × action_dim. Matching the latent per-coordinate
+target leaves different total KL budgets and does not establish equivalent
+regularization. The prior target and policy architecture change along with
+the output space. The latent tuning ratio based on prior KL does not apply.

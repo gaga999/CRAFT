@@ -82,24 +82,26 @@ def main():
     parser.add_argument(
         "--dry-run", action="store_true", help="validate configs and print queue order"
     )
+    parser.add_argument("--method", choices=("craft", "cvae"), default="craft")
     args = parser.parse_args()
+    folder = "cvae_action" if args.method == "cvae" else "output_action"
     gpus = [gpu.strip() for gpu in args.gpus.split(",")]
     if not all(gpus) or len(set(gpus)) != len(gpus) or "-1" in gpus:
         parser.error("--gpus requires distinct GPU IDs")
 
     os.chdir(Path(__file__).resolve().parent.parent)
     queue = []
-    for path in sorted(Path("configs/output_action").glob("*.yaml")):
+    for path in sorted((Path("configs") / folder).glob("*.yaml")):
         config = load_config(path)
         if (config["agent"]["method"], config["agent"].get("actor_output")) != (
-            "craft",
+            args.method,
             "action",
         ):
-            parser.error(f"{path} must use CRAFT with actor_output=action")
+            parser.error(f"{path} must use {args.method} with actor_output=action")
         steps = sum(stage["steps"] for stage in config["train"]["stages"])
         queue.append((steps, path))
     if not queue:
-        parser.error("no configs found under configs/output_action")
+        parser.error(f"no configs found under configs/{folder}")
     queue.sort(key=lambda job: -job[0])
 
     if args.dry_run:
@@ -109,7 +111,9 @@ def main():
             print(f"{steps:>9,} steps  {path}")
         return 0
 
-    log_root = Path("runs/output_action_1m")
+    log_root = Path("runs") / (
+        "cvae_action" if args.method == "cvae" else "output_action_1m"
+    )
     log_root.mkdir(parents=True, exist_ok=True)
     log_dir = Path(mkdtemp(prefix="launcher-", dir=log_root))
     try:

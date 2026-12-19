@@ -59,6 +59,7 @@ class CVAEAgentConfig:
     representation keys. KL terms are per latent dimension."""
 
     method: str = "cvae"
+    actor_output: str = "latent"
     chunk_length: int = 5
     action_encoder_width: int = 128
     action_encoder_depth: int = 4
@@ -262,6 +263,8 @@ def _validate_inputs(inputs, name):
 
 
 def _validate_cvae(config):
+    if config["actor_output"] not in ("latent", "action"):
+        raise ValueError("agent.actor_output must be latent or action")
     positive_int(config["latent_dim"], "agent.latent_dim")
     for key in ("policy_width", "policy_depth", "critic_ensemble"):
         positive_int(config[key], f"agent.{key}")
@@ -328,6 +331,7 @@ LEGACY_AGENT_DEFAULTS = {
 
 
 LEGACY_CVAE_DEFAULTS = {
+    "actor_output": "latent",
     "critic_ensemble": 1,
     "policy_ema": 0.0,
     "mixed_precision": False,
