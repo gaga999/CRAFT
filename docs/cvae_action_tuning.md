@@ -31,6 +31,8 @@ Each environment links to the selected action config.
 | [Puzzle 4×6 Play](../configs/cvae_action_tuned/puzzle_4x6_play.yaml) | 30.4 | 17.2 ± 2.39 | 26.4 ± 2.79 | +9.2 | −4.0 | 0.50 | 500k |
 | **Mean** | **65.4** | **45.8** | **61.4** | **+15.6** | **−4.0** | — | — |
 
+![Fresh success for historical latent, action baseline, and selected action](figures/cvae_action_comparison.png)
+
 These runs used training seed 0 and actor learning rate 0.0003. Sampling error
 does not capture training-seed variability. Search budgets and selected steps
 differ. Both the actor and the learned prior change with the output space,
