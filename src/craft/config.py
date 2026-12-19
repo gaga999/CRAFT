@@ -186,6 +186,8 @@ class TrainConfig:
     log_interval: int = 1000
     eval_interval: int = 50000
     save_interval: int = 10000
+    log_actor_gradients: bool = False
+    keep_checkpoints: bool = False
 
 
 @dataclass
@@ -439,7 +441,18 @@ def upgrade_saved_config(config):
         agent = {**LEGACY_CVAE_DEFAULTS, **agent}
     evaluation = {**LEGACY_EVALUATION_DEFAULTS, **config["evaluation"]}
     data = {**LEGACY_DATA_DEFAULTS, **config["data"]}
-    return {**config, "agent": agent, "data": data, "evaluation": evaluation}
+    train = {
+        "log_actor_gradients": False,
+        "keep_checkpoints": False,
+        **config["train"],
+    }
+    return {
+        **config,
+        "agent": agent,
+        "data": data,
+        "evaluation": evaluation,
+        "train": train,
+    }
 
 
 def load_config(path, overrides=()):
@@ -526,6 +539,11 @@ def validate_config(config):
         raise ValueError("Training schedule exceeds int32 step capacity")
     for key in ("log_interval", "eval_interval", "save_interval"):
         positive_int(config["train"][key], f"train.{key}")
+    for key in ("log_actor_gradients", "keep_checkpoints"):
+        if type(config["train"][key]) is not bool:
+            raise ValueError(f"train.{key} must be a bool")
+    if config["train"]["log_actor_gradients"] and config["agent"]["method"] != "cvae":
+        raise ValueError("train.log_actor_gradients requires agent.method=cvae")
     for key in ("episodes", "execution_length", "candidates"):
         positive_int(config["evaluation"][key], f"evaluation.{key}")
     if config["evaluation"]["execution_length"] > config["agent"]["chunk_length"]:

@@ -1,10 +1,9 @@
-# Puzzle task: combinatorial button presses with the same arm (action dim 5).
+# Unified clean CVAE sensitivity benchmark: puzzle-3x3-noisy-v0.
 seed: 0
 output_dir: runs/puzzle_3x3_noisy
 agent:
   method: cvae
   chunk_length: 5
-  # Representation capacity, per component.
   action_encoder_width: 128
   action_encoder_depth: 4
   exchange_every: 2
@@ -18,30 +17,24 @@ agent:
   embedding_dim: 128
   decoder_width: 128
   decoder_depth: 2
-  # Critic score: cosine (t * cos + b, t <= max_scale) or dot (phi.psi / sqrt(D) + b).
   similarity: cosine
   max_scale: 30.0
-  # contrastive_loss: balanced_binary_nce | binary_nce | infonce.
-  contrastive_loss: balanced_binary_nce
+  contrastive_loss: binary_nce
   contrastive_symmetric: false
   reconstruction_weight: 1.0
-  # beta of KL(q(z|s,A) || N(0, I)), per latent dimension (docs/method.md#manipulation-tuning).
-  kl_weight: 0.01
+  kl_weight: 0.1
   learning_rate: 0.0003
   weight_decay: 0.01
   max_grad_norm: 10.0
-  # Prior p(z|s,g) (BC) and actor pi(z|s,g) (guided) share this architecture.
-  # policy_inputs: subset of [goal_embedding, state_embedding] (detached).
   policy_width: 256
   policy_depth: 3
   policy_inputs: []
   policy_weight_decay: 0.0
+  mixed_precision: true
+  decoder_batch_size: null
   prior_learning_rate: 0.0003
   actor_learning_rate: 0.0003
-  # actor_init: prior (copy before the first actor update) | random.
   actor_init: prior
-  # Target KL(pi || prior) per latent dimension (mean over H*Z); alpha follows
-  # by dual descent.
   target_kl: 0.5
   initial_alpha: 1.0
   alpha_learning_rate: 0.0003
@@ -52,26 +45,28 @@ data:
   synthetic: false
   batch_size: 1024
   discount: 0.95
-  workers: 3
-  prefetch_batches: 6
-  device_prefetch: 3
+  workers: 2
+  prefetch_batches: 4
+  device_prefetch: 2
 train:
   stages:
     - name: joint
-      steps: 320000
+      steps: 300000
   log_interval: 1000
   eval_interval: 100000
   save_interval: 50000
+  log_actor_gradients: true
+  keep_checkpoints: true
 evaluation:
   episodes: 10
   execution_length: 5
-  # policy: actor | prior (BC baseline); latent: mean | sample.
   policy: actor
   latent: sample
+  candidates: 1
 init:
   checkpoint: null
   modules: [representation, prior, actor]
 logging:
-  backend: wandb
+  backend: console
   project: craft
   name: null

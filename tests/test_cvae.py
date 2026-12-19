@@ -15,7 +15,14 @@ from test_agent import FakeEnv, assert_equivalent_training, equal, seeded_source
 from test_runtime import snapshot
 
 from craft.agents import create_agent
-from craft.agents.cvae import corrupt_goals, noisy_goals, shift_object
+from craft.agents.cvae import (
+    actor_gradient_metrics,
+    actor_term_gradients,
+    corrupt_goals,
+    mean_kl,
+    noisy_goals,
+    shift_object,
+)
 from craft.config import load_config
 from craft.experiments import run_experiment
 from craft.losses.contrastive import contrastive_loss, shortcut_resistant_loss
@@ -488,6 +495,92 @@ class CVAEAgentTests(unittest.TestCase):
         self.assertEqual(set(first), VALIDATION_METRICS | {"critic/auc_5_val"})
         self.assertTrue(all(np.isfinite(v) for v in first.values()), first)
 
+    def test_actor_gradient_diagnostics_match_objective_and_preserve_updates(self):
+        cfg = {
+            **self.c,
+            "policy_goal_noise": 0.25,
+            "decoder_batch_size": 2,
+            "target_kl": 0.5,
+        }
+        baseline = cvae_agent(cfg, seed=7)
+        baseline.update(self.b, stage="joint")
+        measured = nnx.clone(baseline)
+        measured.actor_gradient_interval = 1
+
+        # Verify gQ + alpha * gBC equals the exact actor objective gradient.
+        s, goals = self.b["observations"][:2], self.b["actor_goals"][:2]
+        prior = jax.lax.stop_gradient(baseline.prior(s, goals))
+        key = jax.random.key(42)
+        alpha = baseline.alpha()
+
+        def q_fn(actor):
+            return baseline.actor_terms(actor, s, goals, None, prior, key, goals)[0]
+
+        def kl_fn(actor):
+            return mean_kl(actor(s, goals, None), prior).mean()
+
+        def objective(actor):
+            return q_fn(actor) + alpha * kl_fn(actor)
+
+        gq, gbc, kl = actor_term_gradients(q_fn, kl_fn, baseline.actor)
+        total = nnx.grad(objective)(baseline.actor)
+        self.assertGreater(float(kl), 0.0)
+        for q_leaf, bc_leaf, ref_leaf in zip(
+            jax.tree.leaves(gq),
+            jax.tree.leaves(gbc),
+            jax.tree.leaves(total),
+            strict=True,
+        ):
+            np.testing.assert_allclose(
+                q_leaf + alpha * bc_leaf, ref_leaf, rtol=1e-5, atol=2e-7
+            )
+
+        # Enabling diagnostics must leave model, optimizer and RNG states identical.
+        chunk = jax.tree.map(lambda x: x[None], self.b)
+        base_m = baseline.update_chunk(chunk, stage="joint")
+        meas_m = measured.update_chunk(chunk, stage="joint")
+        self.assertTrue(bool(base_m["numerics/finite"]))
+        self.assertTrue(bool(meas_m["numerics/finite"]))
+        diag = meas_m["actor_diagnostics"]
+        self.assertEqual(float(diag["balance/q_bc_cosine_valid_train"]), 1.0)
+        self.assertTrue(-1.0 <= float(diag["balance/q_bc_cosine_train"]) <= 1.0)
+        self.assertTrue(np.isfinite(float(diag["actor/target_to_prior_kl_train"])))
+        self.assertTrue(np.isfinite(float(diag["actor/kl_to_prior_kl_train"])))
+        self.assertTrue(equal(pure_state(baseline.rngs), pure_state(measured.rngs)))
+        for b_val, m_val in zip(
+            jax.tree.leaves(pure_state(baseline)),
+            jax.tree.leaves(pure_state(measured)),
+            strict=True,
+        ):
+            np.testing.assert_allclose(b_val, m_val, rtol=1e-6, atol=1e-7)
+
+        # Validation diagnostics must use clean goals and the full batch,
+        # matching balance/q_to_kl_val exactly without mutating state.
+        before = pure_state(measured)
+        val = measured.validation_metrics(self.b, jax.random.key(1), {})
+        self.assertTrue(equal(before, pure_state(measured)))
+        np.testing.assert_allclose(
+            val["balance/q_to_alpha_bc_val"], val["balance/q_to_kl_val"], rtol=1e-6
+        )
+        self.assertEqual(float(val["actor/target_kl_val"]), 0.5)
+        self.assertTrue(np.isfinite(float(val["balance/q_bc_cosine_val"])))
+        self.assertTrue(np.isfinite(float(val["actor/target_to_prior_kl_val"])))
+
+    def test_zero_kl_gradient_marks_cosine_invalid(self):
+        metrics = actor_gradient_metrics({"x": jnp.ones(2)}, {"x": jnp.zeros(2)}, 1.0)
+        self.assertEqual(float(metrics["balance/q_bc_cosine_valid"]), 0.0)
+        self.assertEqual(float(metrics["balance/q_bc_cosine"]), 0.0)
+        self.assertTrue(all(np.isfinite(float(v)) for v in metrics.values()))
+        # Real prior-init edge case: actor == prior gives zero KL gradient on step 1.
+        agent = nnx.clone(self.initial)
+        agent.actor_gradient_interval = 1
+        out = agent.update(self.b, stage="joint")
+        self.assertTrue(bool(out["numerics/finite"]))
+        diag = out["actor_diagnostics"]
+        self.assertEqual(float(diag["balance/q_bc_cosine_valid_train"]), 0.0)
+        self.assertEqual(float(diag["balance/q_bc_cosine_train"]), 0.0)
+        self.assertTrue(all(np.isfinite(float(v)) for v in diag.values()))
+
     def test_checkpoint_round_trip(self):
         self.a.update(self.b)
         with tempfile.TemporaryDirectory() as d:
@@ -528,6 +621,8 @@ class CVAEConfigTests(unittest.TestCase):
             "init.modules=[decoder]",
             "evaluation.policy=decoder",
             "evaluation.latent=mode",
+            "train.log_actor_gradients=always",
+            "train.keep_checkpoints=1",
         ):
             with (
                 self.subTest(override=override),
@@ -543,6 +638,7 @@ class CVAEConfigTests(unittest.TestCase):
             "evaluation.latent=sample",
             "evaluation.policy=prior",
             "init.modules=[prior]",
+            "train.log_actor_gradients=true",
         ):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 load_config("tests/fixtures/craft_smoke.yaml", [override])
@@ -556,13 +652,37 @@ class CVAERuntimeTests(unittest.TestCase):
 
     def test_resume_matches_uninterrupted_run(self):
         with tempfile.TemporaryDirectory() as directory:
-            run = run_experiment(self.config(directory), max_steps=2)
+            config = self.config(directory)
+            config["train"].update(
+                log_actor_gradients=True, keep_checkpoints=True, save_interval=1
+            )
+            run = run_experiment(config, max_steps=2)
             before = snapshot(run)
+            shots = run / "checkpoints"
+            first = (shots / "step-00000001.msgpack").read_bytes()
+            self.assertEqual(
+                (shots / "step-00000002.msgpack").read_bytes(),
+                (run / "checkpoint.msgpack").read_bytes(),
+            )
+            first_meta = json.loads(
+                read_checkpoint(shots / "step-00000001.msgpack")["run_state"]
+            )
+            self.assertEqual(first_meta["step"], 1)
+            rows = [
+                json.loads(line)
+                for line in (run / "metrics.jsonl").read_text().splitlines()
+            ]
+            # Step 1 is stage=representation (no actor diagnostics); step 2 is stage=actor.
+            self.assertNotIn("balance/grad_norm_q_train", rows[0])
+            self.assertIn("balance/grad_norm_q_train", rows[1])
             resumed = run_experiment(
                 load_config(run / "config.yaml"), checkpoint=run / "checkpoint.msgpack"
             )
             self.assertEqual(before, {k: (run / k).read_bytes() for k in before})
-            full = run_experiment(self.config(directory, "whole"))
+            self.assertEqual(first, (shots / "step-00000001.msgpack").read_bytes())
+            self.assertTrue((resumed / "checkpoints" / "step-00000003.msgpack").is_file())
+            config["output_dir"] = str(Path(directory) / "whole")
+            full = run_experiment(config)
             a, b = (
                 cvae_agent(load_config(SMOKE)["agent"]),
                 cvae_agent(load_config(SMOKE)["agent"]),

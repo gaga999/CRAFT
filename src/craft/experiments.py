@@ -178,6 +178,8 @@ def run_experiment(
             rngs=training_engine.jax,
             batch_size=config["data"]["batch_size"],
         )
+        if not evaluate and config["train"]["log_actor_gradients"]:
+            agent.actor_gradient_interval = config["train"]["log_interval"]
         if initial is not None:
             source = json.loads(initial["run_state"])
             if source.get("dimensions") != [observation_dim, action_dim] or (
@@ -256,20 +258,31 @@ def run_experiment(
             )
             return session
 
-        def save():
-            save_checkpoint(
-                session / "checkpoint.msgpack",
-                agent=agent,
-                run_state=checkpoint_metadata(
-                    agent, config, training_engine, identity, environment
-                ),
+        def save(*, keep=False):
+            path = session / "checkpoint.msgpack"
+            state = checkpoint_metadata(
+                agent, config, training_engine, identity, environment
             )
+            save_checkpoint(
+                path,
+                agent=agent,
+                run_state=state,
+            )
+            if keep and config["train"]["keep_checkpoints"]:
+                snapshots = session / "checkpoints"
+                snapshots.mkdir(exist_ok=True)
+                snapshot = snapshots / f"step-{state['step']:08d}.msgpack"
+                if not snapshot.exists():
+                    snapshot.hardlink_to(path)
 
         def on_step(step, stage, metrics):
             # One merged log per step avoids W&B dropping same-step evaluation.
             metrics = dict(metrics)
             log_due = step % config["train"]["log_interval"] == 0
             eval_due = env is not None and step % config["train"]["eval_interval"] == 0
+            actor_diagnostics = metrics.pop("actor_diagnostics", {})
+            if log_due:
+                metrics.update(actor_diagnostics)
             if log_due and val is not None:
                 metrics.update(
                     agent.validation_metrics(
@@ -283,7 +296,7 @@ def run_experiment(
             if log_due or eval_due:
                 logger.log(metrics, step=step)
             if step % config["train"]["save_interval"] == 0:
-                save()
+                save(keep=True)
 
         try:
             train_offline(
@@ -313,7 +326,7 @@ def run_experiment(
                 {"status": "interrupted", "step": int(agent.step[...])},
             )
             raise
-        save()
+        save(keep=True)
         status = (
             "completed"
             if int(agent.step[...])

@@ -36,63 +36,31 @@ def snapshot(path):
     }
 
 
-# contrastive_loss, kl_weight, target_kl, weight_decay
-# (docs/method.md#manipulation-tuning).
+# Clean unified CVAE sensitivity benchmark configs:
+# (kl_weight, target_kl, weight_decay, discount)
 MANIPULATION = {
-    "cube_single_play": ("binary_nce", 0.01, 0.15, 0.01),
-    "cube_single_noisy": ("binary_nce", 0.3, 0.1, 0.01),
-    "cube_double_play": ("binary_nce", 0.1, 0.15, 0.01),
-    "cube_double_noisy": ("binary_nce", 1.0, 0.05, 0.01),
-    "cube_triple_play": ("binary_nce", 0.1, 0.15, 0.01),
-    "cube_triple_noisy": ("binary_nce", 1.0, 0.05, 0.01),
-    "cube_quadruple_play": ("binary_nce", 0.1, 0.15, 0.01),
-    "cube_quadruple_noisy": ("binary_nce", 0.3, 0.1, 0.01),
-    "puzzle_3x3_play": ("balanced_binary_nce", 0.01, 0.25, 0.01),
-    "puzzle_3x3_noisy": ("balanced_binary_nce", 0.01, 0.5, 0.01),
-    "puzzle_4x4_play": ("binary_nce", 0.01, 0.25, 0.3),
-    "puzzle_4x4_noisy": ("binary_nce", 0.1, 0.25, 0.3),
-    "puzzle_4x5_play": ("binary_nce", 0.01, 0.25, 0.3),
-    "puzzle_4x5_noisy": ("binary_nce", 0.1, 0.25, 0.3),
-    "puzzle_4x6_play": ("binary_nce", 0.01, 0.25, 0.3),
-    "puzzle_4x6_noisy": ("binary_nce", 0.1, 0.25, 0.3),
-    "scene_play": ("binary_nce", 0.01, 0.15, 0.01),
-    "scene_noisy": ("binary_nce", 1.0, 0.05, 0.01),
+    "cube_single_noisy": (0.1, 0.1, 0.01, 0.95),
+    "cube_single_play": (0.01, 0.15, 0.01, 0.95),
+    "puzzle_3x3_noisy": (0.1, 0.5, 0.01, 0.95),
+    "puzzle_4x4_noisy": (0.1, 0.25, 0.3, 0.98),
+    "puzzle_4x4_play": (0.01, 0.25, 0.3, 0.98),
+    "scene_play": (0.01, 0.15, 0.01, 0.95),
 }
 
 
 class ConfigTests(unittest.TestCase):
     def test_all_shipped_configs_load_with_defaults_where_unset(self):
-        # Shipped configs on this branch are the CVAE baseline; CRAFT tests use
-        # tests/fixtures/craft_smoke.yaml.
+        # Shipped configs on this branch are the clean unified CVAE configs;
+        # CRAFT tests use tests/fixtures/craft_smoke.yaml.
         paths = sorted(Path("configs/experiment").glob("*.yaml"))
         self.assertEqual(
             [p.stem for p in paths],
             [
-                "antmaze_giant_navigate",
-                "antmaze_large_navigate",
-                "antmaze_medium_navigate",
-                "antsoccer_arena_navigate",
-                "cube_double_noisy",
-                "cube_double_play",
-                "cube_quadruple_noisy",
-                "cube_quadruple_play",
                 "cube_single_noisy",
                 "cube_single_play",
-                "cube_triple_noisy",
-                "cube_triple_play",
-                "humanoidmaze_giant_navigate",
-                "humanoidmaze_large_navigate",
-                "humanoidmaze_medium_navigate",
-                "pointmaze_medium",
                 "puzzle_3x3_noisy",
-                "puzzle_3x3_play",
                 "puzzle_4x4_noisy",
                 "puzzle_4x4_play",
-                "puzzle_4x5_noisy",
-                "puzzle_4x5_play",
-                "puzzle_4x6_noisy",
-                "puzzle_4x6_play",
-                "scene_noisy",
                 "scene_play",
                 "smoke",
             ],
@@ -111,44 +79,101 @@ class ConfigTests(unittest.TestCase):
                 config["init"]["modules"], ["representation", "prior", "actor"]
             )
             agent = config["agent"]
-            locomotion_kl = (
-                0.2
-                if path.stem
-                in ("antsoccer_arena_navigate", "humanoidmaze_large_navigate")
-                else 0.5
-            )
-            loss, kl_weight, target_kl, weight_decay = MANIPULATION.get(
-                path.stem, ("balanced_binary_nce", 0.1, locomotion_kl, 0.01)
-            )
+            if path.stem == "smoke":
+                self.assertEqual(agent["method"], "cvae")
+                continue
+            kl_weight, target_kl, weight_decay, discount = MANIPULATION[path.stem]
             self.assertEqual(
                 (
                     agent["contrastive_loss"],
                     agent["kl_weight"],
                     agent["target_kl"],
                     agent["weight_decay"],
+                    config["data"]["discount"],
                 ),
-                (loss, kl_weight, target_kl, weight_decay),
+                ("binary_nce", kl_weight, target_kl, weight_decay, discount),
                 path.stem,
             )
             self.assertEqual(
                 (
                     agent["method"],
+                    agent["chunk_length"],
+                    agent["latent_dim"],
+                    agent["action_encoder_width"],
+                    agent["action_encoder_depth"],
+                    agent["state_encoder_width"],
+                    agent["state_encoder_depth"],
+                    agent["goal_encoder_width"],
+                    agent["goal_encoder_depth"],
+                    agent["head_width"],
+                    agent["head_depth"],
+                    agent["embedding_dim"],
+                    agent["decoder_width"],
+                    agent["decoder_depth"],
+                    agent["policy_width"],
+                    agent["policy_depth"],
+                    agent["policy_inputs"],
                     agent["actor_init"],
                     agent["initial_alpha"],
                     agent["max_scale"],
                     agent["policy_weight_decay"],
                     agent["contrastive_symmetric"],
+                    agent["mixed_precision"],
+                    agent["decoder_batch_size"],
+                    agent["critic_goal_noise"],
+                    agent["policy_goal_noise"],
+                    agent["goal_consistency"],
+                    config["data"]["batch_size"],
+                    config["data"]["far_fraction"],
+                    config["data"]["actor_near_fraction"],
+                    config["train"]["stages"][0]["steps"],
+                    config["train"]["log_actor_gradients"],
+                    config["train"]["keep_checkpoints"],
                     config["evaluation"]["policy"],
+                    config["evaluation"]["latent"],
+                    config["evaluation"]["candidates"],
+                    config["logging"]["backend"],
                 ),
                 (
                     "cvae",
+                    5,
+                    8,
+                    128,
+                    4,
+                    256,
+                    3,
+                    256,
+                    4,
+                    128,
+                    1,
+                    128,
+                    128,
+                    2,
+                    256,
+                    3,
+                    [],
                     "prior",
                     1.0,
                     30.0,
                     0.0,
                     False,
+                    True,
+                    None,
+                    0.0,
+                    0.0,
+                    0.0,
+                    1024,
+                    0.0,
+                    0.0,
+                    300000,
+                    True,
+                    True,
                     "actor",
+                    "sample",
+                    1,
+                    "console",
                 ),
+                path.stem,
             )
 
     def test_actor_output_validation_and_legacy_default(self):

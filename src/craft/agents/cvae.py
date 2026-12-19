@@ -49,6 +49,16 @@ from craft.policies.chunk import actor_condition
 
 STAGES = ("representation", "actor", "joint")
 EMA_MODULES = ("representation", "prior", "actor")
+ACTOR_GRADIENT_METRICS = (
+    "balance/grad_norm_q",
+    "balance/grad_norm_bc",
+    "balance/grad_norm_alpha_bc",
+    "balance/grad_norm_actor_combined",
+    "balance/q_to_bc",
+    "balance/q_to_alpha_bc",
+    "balance/q_bc_cosine",
+    "balance/q_bc_cosine_valid",
+)
 sg = jax.lax.stop_gradient
 
 
@@ -70,6 +80,61 @@ def mean_kl(q, p):
 def standard_kl(q):
     """`mean_kl(q, N(0, I))` -> [B]."""
     return mean_kl(q, (jnp.zeros_like(q[0]), jnp.zeros_like(q[1])))
+
+
+def _guided_score(rep, states, z, goals):
+    """Critic score of the chunk z executes, re-encoded under the true state."""
+    return rep.score(states, rep.latent(states, rep.decode(states, z)), goals)
+
+
+def _actor_term_gradients_pure(q_fn, kl_fn, graphdef, params, rest):
+    """Differentiate guidance and KL terms wrt pure NNX param state."""
+    gq = jax.grad(lambda p: q_fn(nnx.merge(graphdef, p, rest)))(params)
+    kl, gbc = jax.value_and_grad(lambda p: kl_fn(nnx.merge(graphdef, p, rest)))(params)
+    return gq, gbc, kl
+
+
+def actor_term_gradients(q_fn, kl_fn, actor):
+    """Compute pre-clip actor gradients of the guidance and KL terms separately."""
+    graphdef, params, rest = nnx.split(actor, nnx.Param, ...)
+    return _actor_term_gradients_pure(q_fn, kl_fn, graphdef, params, rest)
+
+
+def actor_gradient_metrics(gq, gbc, alpha):
+    """Norms, ratios and cosine similarity between guidance and BC-KL gradients."""
+    eps = 1e-8
+    q_norm, bc_norm = optax.tree.norm(gq), optax.tree.norm(gbc)
+    weighted_norm = alpha * bc_norm
+    combined = jax.tree.map(lambda q, bc: q + alpha * bc, gq, gbc)
+    valid = (q_norm > eps) & (bc_norm > eps)
+    denominator = jnp.where(valid, q_norm * bc_norm, 1.0)
+    cosine = jnp.clip(optax.tree.vdot(gq, gbc) / denominator, -1.0, 1.0)
+    values = (
+        q_norm,
+        bc_norm,
+        weighted_norm,
+        optax.tree.norm(combined),
+        q_norm / (bc_norm + eps),
+        q_norm / (weighted_norm + eps),
+        jnp.where(valid, cosine, 0.0),
+        valid.astype(jnp.float32),
+    )
+    return dict(zip(ACTOR_GRADIENT_METRICS, values, strict=True))
+
+
+def kl_tracking_metrics(kl, alpha, target_kl, prior_kl=None):
+    """KL target tracking diagnostics and relative KL ratios against the prior."""
+    metrics = {
+        "actor/alpha": alpha,
+        "actor/kl": kl,
+        "actor/target_kl": jnp.asarray(target_kl, dtype=kl.dtype),
+        "actor/kl_tracking_error": kl - target_kl,
+        "actor/alpha_kl": alpha * kl,
+    }
+    if prior_kl is not None:
+        metrics["actor/target_to_prior_kl"] = target_kl / (prior_kl + 1e-8)
+        metrics["actor/kl_to_prior_kl"] = kl / (prior_kl + 1e-8)
+    return metrics
 
 
 def noisy_goals(goals, key, scale, spread=0.0):
@@ -189,6 +254,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         # Batches are i.i.d., so a prefix is an unbiased subsample; None: all.
         self.decoder_batch_size = config["decoder_batch_size"]
         self.target_kl = config["target_kl"]
+        self.actor_gradient_interval = 0
         # Averaged weights for evaluation only; training never reads them.
         self.policy_ema = config["policy_ema"]
         if self.policy_ema:
@@ -290,8 +356,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
 
     def guided_score(self, states, z, goals):
         """Critic score of the chunk z executes, re-encoded under the true state."""
-        rep = self.representation
-        return rep.score(states, rep.latent(states, rep.decode(states, z)), goals)
+        return _guided_score(self.representation, states, z, goals)
 
     def actor_terms(self, actor, states, goals, condition, prior, key, seen=None):
         """Normalized guidance loss and per-sample KL(pi || prior) [B].
@@ -371,6 +436,52 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             (_, (q_loss, kl, score)), grads["actor"] = nnx.value_and_grad(
                 actor_objective, has_aux=True
             )(self.actor)
+            if self.actor_gradient_interval:
+                # Split before jax.lax.cond so gradients trace cleanly inside the
+                # branch, reusing pre-update weights, batch, goals and key with no RNG use.
+                actor_graph, actor_params, actor_rest = nnx.split(
+                    self.actor, nnx.Param, ...
+                )
+                rep_graph, rep_state = nnx.split(rep)
+
+                def measure(a_params, a_rest, r_state):
+                    rep_local = nnx.merge(rep_graph, r_state)
+
+                    def q_only(actor):
+                        pi = actor(states, inputs, features)
+                        score = _guided_score(
+                            rep_local, states, sample(pi, key), targets
+                        )
+                        return -score.mean() / sg(jnp.abs(score).mean() + 1e-6)
+
+                    def kl_only(actor):
+                        return mean_kl(actor(states, inputs, features), reference).mean()
+
+                    gq, gbc, _ = _actor_term_gradients_pure(
+                        q_only, kl_only, actor_graph, a_params, a_rest
+                    )
+                    return actor_gradient_metrics(gq, gbc, alpha)
+
+                due = (self.step[...] + 1) % self.actor_gradient_interval == 0
+                diagnostics = jax.lax.cond(
+                    due,
+                    measure,
+                    lambda *_: dict.fromkeys(ACTOR_GRADIENT_METRICS, jnp.float32(0)),
+                    actor_params,
+                    actor_rest,
+                    rep_state,
+                )
+                diagnostics.update(
+                    kl_tracking_metrics(
+                        kl,
+                        alpha,
+                        self.target_kl,
+                        prior_kl=None if stage == "actor" else prior_kl,
+                    )
+                )
+                metrics["actor_diagnostics"] = {
+                    f"{name}_train": value for name, value in diagnostics.items()
+                }
             grads["alpha"] = nnx.grad(lambda m: m() * sg(self.target_kl - kl))(
                 self.alpha
             )
@@ -535,15 +646,15 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         rec_grad = rep_grad("rec", self.reconstruction_weight)
         kl_grad = rep_grad("kl", self.kl_weight)
         alpha = self.alpha()
-
-        def actor_grad(term):
-            def f(actor):
-                q_loss, kl, _ = self.actor_terms(
-                    actor, s, goals, condition, sg(prior), actor_key
-                )
-                return q_loss if term == "q" else alpha * kl.mean()
-
-            return optax.tree.norm(nnx.grad(f)(self.actor))
+        prior_kl = mean_kl(q, prior).mean()
+        gq, gbc, val_actor_kl = actor_term_gradients(
+            lambda actor: self.actor_terms(
+                actor, s, goals, condition, sg(prior), actor_key
+            )[0],
+            lambda actor: mean_kl(actor(s, goals, condition), sg(prior)).mean(),
+            self.actor,
+        )
+        actor_grad_info = actor_gradient_metrics(gq, gbc, alpha)
 
         metrics = {
             "critic/loss": contrastive_loss(
@@ -557,7 +668,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             "latent/active_fraction": active.mean(),
             "latent/mu_rms": jnp.sqrt(jnp.square(mu).mean()),
             "latent/posterior_std": jnp.exp(q[1]).mean(),
-            "prior/kl": mean_kl(q, prior).mean(),
+            "prior/kl": prior_kl,
             # Over active dimensions only: the decoder ignores inactive ones,
             # whose near-zero spread would otherwise inflate the ratio.
             "actor/cycle_mse_rel": (jnp.square(cycle - pi[0]).mean(0) * active).sum()
@@ -568,10 +679,17 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             "actor/std_ratio": (jnp.exp(pi[1]) / jnp.exp(prior[1])).mean(),
             "balance/crl_to_rec": crl_grad / (rec_grad + 1e-8),
             "balance/crl_to_kl": crl_grad / (kl_grad + 1e-8),
-            "balance/q_to_kl": actor_grad("q") / (actor_grad("kl") + 1e-8),
+            "balance/q_to_kl": actor_grad_info["balance/q_to_alpha_bc"],
         }
         metrics.update({f"prior/{k}": v for k, v in prior_info.items()})
         metrics.update({f"actor/{k}": v for k, v in actor_info.items()})
+        if self.actor_gradient_interval:
+            metrics.update(actor_grad_info)
+            metrics.update(
+                kl_tracking_metrics(
+                    val_actor_kl, alpha, self.target_kl, prior_kl=prior_kl
+                )
+            )
         for offset, horizon in horizon_batches.items():
             horizon_logits = rep.logits(
                 rep.phi(horizon["observations"], horizon["action_chunks"]),
