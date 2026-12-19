@@ -1,11 +1,14 @@
 """Strict experiment schema and validation before side effects."""
 
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from omegaconf import OmegaConf
+
+HEAD_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 @dataclass
@@ -51,6 +54,16 @@ class AgentConfig:
     weight_decay: float = 0.01
     actor_weight_decay: float = 0.0
     max_grad_norm: float = 10.0
+
+
+@dataclass
+class CVAEActorHeadConfig:
+    """One auxiliary (actor, alpha) head trained on the shared CVAE representation."""
+
+    name: str = ""
+    initial_alpha: float = 1.0
+    alpha_learning_rate: float = 0.0
+    target_kl: float = 0.5
 
 
 @dataclass
@@ -141,6 +154,9 @@ class CVAEAgentConfig:
     target_kl: float = 0.5
     initial_alpha: float = 1.0
     alpha_learning_rate: float = 0.0003
+    # Auxiliary (actor, alpha) heads trained synchronously on the shared
+    # representation and prior during joint training. Empty keeps single-head layout.
+    extra_actors: list[CVAEActorHeadConfig] = field(default_factory=list)
 
 
 AGENT_SCHEMAS = {"craft": AgentConfig, "cvae": CVAEAgentConfig}
@@ -309,11 +325,13 @@ def _validate_cvae(config):
     for key in (
         "prior_learning_rate",
         "actor_learning_rate",
-        "alpha_learning_rate",
         "target_kl",
         "initial_alpha",
     ):
         finite_float(config[key], f"agent.{key}")
+    finite_float(
+        config["alpha_learning_rate"], "agent.alpha_learning_rate", strict=False
+    )
     for key in ("kl_weight", "policy_weight_decay"):
         finite_float(config[key], f"agent.{key}", strict=False)
     for key in ("critic_goal_noise", "policy_goal_noise", "goal_noise_spread"):
@@ -354,6 +372,36 @@ def _validate_cvae(config):
         raise ValueError("agent.mixed_precision must be a bool")
     if config["actor_init"] not in ("prior", "random"):
         raise ValueError("agent.actor_init must be one of ('prior', 'random')")
+    extra = config["extra_actors"]
+    if not isinstance(extra, list):
+        raise ValueError("agent.extra_actors must be a list")
+    if extra and config["policy_ema"]:
+        raise ValueError("agent.extra_actors cannot be combined with agent.policy_ema")
+    seen_heads = set()
+    head_keys = {"name", "initial_alpha", "alpha_learning_rate", "target_kl"}
+    for i, spec in enumerate(extra):
+        if not isinstance(spec, dict) or set(spec) != head_keys:
+            raise ValueError(
+                f"agent.extra_actors[{i}] must specify exactly {sorted(head_keys)}"
+            )
+        head_name = spec["name"]
+        if (
+            not isinstance(head_name, str)
+            or not HEAD_NAME_RE.match(head_name)
+            or head_name in ("actor", "prior")
+            or head_name in seen_heads
+        ):
+            raise ValueError(
+                f"agent.extra_actors[{i}].name must be a unique non-reserved identifier"
+            )
+        seen_heads.add(head_name)
+        finite_float(spec["initial_alpha"], f"agent.extra_actors[{i}].initial_alpha")
+        finite_float(spec["target_kl"], f"agent.extra_actors[{i}].target_kl")
+        finite_float(
+            spec["alpha_learning_rate"],
+            f"agent.extra_actors[{i}].alpha_learning_rate",
+            strict=False,
+        )
     _validate_inputs(config["policy_inputs"], "policy_inputs")
 
 
@@ -416,6 +464,7 @@ LEGACY_CVAE_DEFAULTS = {
     "shift_objects": [],
     "shift_range": [0.4, 1.0],
     "shift_mode": "negative",
+    "extra_actors": [],
 }
 LEGACY_DATA_DEFAULTS = {
     "far_fraction": 0.0,

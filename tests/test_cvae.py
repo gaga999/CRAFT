@@ -581,6 +581,293 @@ class CVAEAgentTests(unittest.TestCase):
         self.assertEqual(float(diag["balance/q_bc_cosine_train"]), 0.0)
         self.assertTrue(all(np.isfinite(float(v)) for v in diag.values()))
 
+    def test_fixed_alpha_keeps_alpha_constant_and_skips_dual_update(self):
+        cfg = {
+            **self.c,
+            "initial_alpha": 0.25,
+            "alpha_learning_rate": 0.0,
+            "target_kl": 0.5,
+        }
+        agent = cvae_agent(cfg, seed=5)
+        agent.actor_gradient_interval = 1
+        alpha_before = pure_state(agent.alpha)
+        alpha_opt_before = pure_state(agent.alpha_optimizer)
+        actor_before = pure_state(agent.actor)
+        for _ in range(3):
+            out = agent.update(self.b, stage="joint")
+            self.assertTrue(bool(out["numerics/finite"]))
+            np.testing.assert_allclose(float(out["actor/alpha_train"]), 0.25, rtol=1e-7)
+        self.assertTrue(equal(alpha_before, pure_state(agent.alpha)))
+        self.assertTrue(equal(alpha_opt_before, pure_state(agent.alpha_optimizer)))
+        self.assertFalse(equal(actor_before, pure_state(agent.actor)))
+
+    def test_multi_head_joint_training_matches_independent_single_head_runs(self):
+        # Three distinct heads: primary adaptive, fixed alpha, and alternate adaptive target_kl.
+        head_a = {
+            "initial_alpha": 1.0,
+            "alpha_learning_rate": 0.0003,
+            "target_kl": 0.5,
+        }
+        head_b = {
+            "initial_alpha": 0.2,
+            "alpha_learning_rate": 0.0,
+            "target_kl": 0.5,
+        }
+        head_c = {
+            "initial_alpha": 1.0,
+            "alpha_learning_rate": 0.0003,
+            "target_kl": 0.15,
+        }
+        for mode in ("step", "chunk"):
+            with self.subTest(mode=mode):
+                source = seeded_source(seed=13)[0]
+                batches = [source.sample(4) for _ in range(4)]
+                standalone_a = cvae_agent({**self.c, **head_a}, seed=11)
+                standalone_b = cvae_agent({**self.c, **head_b}, seed=11)
+                standalone_c = cvae_agent({**self.c, **head_c}, seed=11)
+                multi = cvae_agent(
+                    {
+                        **self.c,
+                        **head_a,
+                        "extra_actors": [
+                            {"name": "fixed_b", **head_b},
+                            {"name": "adapt_c", **head_c},
+                        ],
+                    },
+                    seed=11,
+                )
+                for ag in (standalone_a, standalone_b, standalone_c, multi):
+                    ag.actor_gradient_interval = 2
+
+                if mode == "step":
+                    for batch in batches:
+                        ma = standalone_a.update(batch, stage="joint")
+                        mb = standalone_b.update(batch, stage="joint")
+                        mc = standalone_c.update(batch, stage="joint")
+                        mm = multi.update(batch, stage="joint")
+                else:
+                    stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *batches)
+                    ma = standalone_a.update_chunk(stacked, stage="joint")
+                    mb = standalone_b.update_chunk(stacked, stage="joint")
+                    mc = standalone_c.update_chunk(stacked, stage="joint")
+                    mm = multi.update_chunk(stacked, stage="joint")
+
+                for out in (ma, mb, mc, mm):
+                    self.assertTrue(bool(out["numerics/finite"]))
+                self.assertEqual(float(mm["heads/fixed_b/numerics/finite_train"]), 1.0)
+                self.assertEqual(
+                    float(mm["heads/fixed_b/numerics/rejected_steps_train"]), 0.0
+                )
+                self.assertEqual(float(mm["heads/adapt_c/numerics/finite_train"]), 1.0)
+                self.assertEqual(
+                    float(mm["heads/adapt_c/numerics/rejected_steps_train"]), 0.0
+                )
+
+                # Shared representation, prior and RNG states match every standalone run.
+                self.assertTrue(equal(pure_state(multi.rngs), pure_state(standalone_a.rngs)))
+                self.assertTrue(equal(pure_state(multi.rngs), pure_state(standalone_b.rngs)))
+                for attr in (
+                    "representation",
+                    "representation_optimizer",
+                    "prior",
+                    "prior_optimizer",
+                ):
+                    for ref in (standalone_a, standalone_b, standalone_c):
+                        for l_m, l_r in zip(
+                            jax.tree.leaves(pure_state(getattr(multi, attr))),
+                            jax.tree.leaves(pure_state(getattr(ref, attr))),
+                            strict=True,
+                        ):
+                            np.testing.assert_allclose(l_m, l_r, rtol=1e-6, atol=1e-7)
+
+                # Each head's weights, alpha and optimizer states match its standalone run.
+                pairs = (
+                    (multi.actor, multi.actor_optimizer, multi.alpha, multi.alpha_optimizer, standalone_a),
+                    (
+                        multi.extra_actors["fixed_b"],
+                        multi.extra_actor_optimizers["fixed_b"],
+                        multi.extra_alphas["fixed_b"],
+                        multi.extra_alpha_optimizers["fixed_b"],
+                        standalone_b,
+                    ),
+                    (
+                        multi.extra_actors["adapt_c"],
+                        multi.extra_actor_optimizers["adapt_c"],
+                        multi.extra_alphas["adapt_c"],
+                        multi.extra_alpha_optimizers["adapt_c"],
+                        standalone_c,
+                    ),
+                )
+                for m_act, m_act_opt, m_alp, m_alp_opt, ref in pairs:
+                    for lhs, rhs in (
+                        (m_act, ref.actor),
+                        (m_act_opt, ref.actor_optimizer),
+                        (m_alp, ref.alpha),
+                        (m_alp_opt, ref.alpha_optimizer),
+                    ):
+                        for l_m, l_r in zip(
+                            jax.tree.leaves(pure_state(lhs)),
+                            jax.tree.leaves(pure_state(rhs)),
+                            strict=True,
+                        ):
+                            np.testing.assert_allclose(l_m, l_r, rtol=1e-5, atol=1e-6)
+                np.testing.assert_allclose(
+                    float(multi.extra_alphas["fixed_b"]()), 0.2, rtol=1e-7
+                )
+
+                # Train diagnostics and validation metrics match standalone runs.
+                for key in (
+                    "actor/q_loss_train",
+                    "actor/kl_train",
+                    "actor/alpha_train",
+                    "actor/score_gain_train",
+                    "balance/grad_norm_actor_train",
+                ):
+                    np.testing.assert_allclose(mm[key], ma[key], rtol=1e-5, atol=1e-6)
+                    np.testing.assert_allclose(
+                        mm[f"heads/fixed_b/{key}"], mb[key], rtol=1e-5, atol=1e-6
+                    )
+                    np.testing.assert_allclose(
+                        mm[f"heads/adapt_c/{key}"], mc[key], rtol=1e-5, atol=1e-6
+                    )
+                for key in (
+                    "balance/grad_norm_q_train",
+                    "balance/grad_norm_bc_train",
+                    "balance/q_to_alpha_bc_train",
+                    "balance/q_bc_cosine_train",
+                    "actor/target_to_prior_kl_train",
+                ):
+                    np.testing.assert_allclose(
+                        mm["actor_diagnostics"][key],
+                        ma["actor_diagnostics"][key],
+                        rtol=1e-4,
+                        atol=1e-5,
+                    )
+                    np.testing.assert_allclose(
+                        mm["actor_diagnostics"][f"heads/fixed_b/{key}"],
+                        mb["actor_diagnostics"][key],
+                        rtol=1e-4,
+                        atol=1e-5,
+                    )
+                    np.testing.assert_allclose(
+                        mm["actor_diagnostics"][f"heads/adapt_c/{key}"],
+                        mc["actor_diagnostics"][key],
+                        rtol=1e-4,
+                        atol=1e-5,
+                    )
+
+                val_key = jax.random.key(99)
+                va = standalone_a.validation_metrics(self.b, val_key, {})
+                vb = standalone_b.validation_metrics(self.b, val_key, {})
+                vc = standalone_c.validation_metrics(self.b, val_key, {})
+                vm = multi.validation_metrics(self.b, val_key, {})
+                for key in (
+                    "actor/score_gain_val",
+                    "actor/action_mse_rel_val",
+                    "actor/cycle_mse_rel_val",
+                    "balance/q_to_alpha_bc_val",
+                    "balance/q_bc_cosine_val",
+                    "actor/alpha_val",
+                    "actor/kl_val",
+                ):
+                    np.testing.assert_allclose(vm[key], va[key], rtol=1e-4, atol=1e-5)
+                    np.testing.assert_allclose(
+                        vm[f"heads/fixed_b/{key}"], vb[key], rtol=1e-4, atol=1e-5
+                    )
+                    np.testing.assert_allclose(
+                        vm[f"heads/adapt_c/{key}"], vc[key], rtol=1e-4, atol=1e-5
+                    )
+
+                # Inference policies match standalone runs for mean and sampled latents.
+                obs, goals = self.b["observations"], self.b["actor_goals"]
+                for latent in ("mean", "sample"):
+                    act_key = None if latent == "mean" else jax.random.key(7)
+                    np.testing.assert_allclose(
+                        multi.policy("actor", latent, 1)(obs, goals, act_key),
+                        standalone_a.policy("actor", latent, 1)(obs, goals, act_key),
+                        rtol=1e-5,
+                        atol=1e-6,
+                    )
+                    np.testing.assert_allclose(
+                        multi.policy("head:fixed_b", latent, 1)(obs, goals, act_key),
+                        standalone_b.policy("actor", latent, 1)(obs, goals, act_key),
+                        rtol=1e-5,
+                        atol=1e-6,
+                    )
+                    np.testing.assert_allclose(
+                        multi.policy("head:adapt_c", latent, 1)(obs, goals, act_key),
+                        standalone_c.policy("actor", latent, 1)(obs, goals, act_key),
+                        rtol=1e-5,
+                        atol=1e-6,
+                    )
+                with self.assertRaises(ValueError):
+                    multi.policy("head:missing", "mean", 1)
+
+    def test_multi_head_nonfinite_extra_head_is_isolated_from_core(self):
+        cfg = {
+            **self.c,
+            "extra_actors": [
+                {
+                    "name": "bad_head",
+                    "initial_alpha": 0.5,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                },
+                {
+                    "name": "good_head",
+                    "initial_alpha": 0.25,
+                    "alpha_learning_rate": 0.0003,
+                    "target_kl": 0.3,
+                },
+            ],
+        }
+        reference = cvae_agent(cfg, seed=19)
+        corrupted = cvae_agent(cfg, seed=19)
+        # Warm up 1 step so actor_init=prior is already done.
+        reference.update(self.b, stage="joint")
+        corrupted.update(self.b, stage="joint")
+        # Inject an overflow into bad_head's alpha so bad_head's loss/grad overflows.
+        corrupted.extra_alphas["bad_head"].value[...] = jnp.array(jnp.inf, jnp.float32)
+        bad_actor_before = pure_state(corrupted.extra_actors["bad_head"])
+        bad_opt_before = pure_state(corrupted.extra_actor_optimizers["bad_head"])
+
+        ref_out = reference.update(self.b, stage="joint")
+        cor_out = corrupted.update(self.b, stage="joint")
+        self.assertTrue(bool(ref_out["numerics/finite"]))
+        self.assertTrue(bool(cor_out["numerics/finite"]))
+        self.assertEqual(float(cor_out["heads/bad_head/numerics/finite_train"]), 0.0)
+        self.assertEqual(
+            float(cor_out["heads/bad_head/numerics/rejected_steps_train"]), 1.0
+        )
+        self.assertEqual(float(cor_out["heads/good_head/numerics/finite_train"]), 1.0)
+        # bad_head stayed frozen at pre-step weights/optimizer.
+        self.assertTrue(
+            equal(bad_actor_before, pure_state(corrupted.extra_actors["bad_head"]))
+        )
+        self.assertTrue(
+            equal(
+                bad_opt_before,
+                pure_state(corrupted.extra_actor_optimizers["bad_head"]),
+            )
+        )
+        # Core modules and healthy extra head match the uncorrupted run exactly.
+        for lhs, rhs in (
+            (corrupted.representation, reference.representation),
+            (corrupted.prior, reference.prior),
+            (corrupted.actor, reference.actor),
+            (corrupted.extra_actors["good_head"], reference.extra_actors["good_head"]),
+            (corrupted.extra_alphas["good_head"], reference.extra_alphas["good_head"]),
+        ):
+            self.assertTrue(equal(pure_state(lhs), pure_state(rhs)))
+
+        # A nonfinite batch still rejects the entire agent atomically.
+        before_all = pure_state(reference)
+        bad_obs = np.array(self.b["observations"], copy=True)
+        bad_obs[0, 0] = np.nan
+        bad_batch = {**self.b, "observations": bad_obs}
+        self.assertFalse(bool(reference.update(bad_batch, stage="joint")["numerics/finite"]))
+        self.assertTrue(equal(before_all, pure_state(reference)))
+
     def test_checkpoint_round_trip(self):
         self.a.update(self.b)
         with tempfile.TemporaryDirectory() as d:
@@ -623,12 +910,36 @@ class CVAEConfigTests(unittest.TestCase):
             "evaluation.latent=mode",
             "train.log_actor_gradients=always",
             "train.keep_checkpoints=1",
+            "agent.alpha_learning_rate=-0.001",
+            "agent.extra_actors=[{name: actor, initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5}]",
+            "agent.extra_actors=[{name: prior, initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5}]",
+            "agent.extra_actors=[{name: 'bad/name', initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5}]",
+            "agent.extra_actors=[{name: dup, initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5},{name: dup, initial_alpha: 0.5, alpha_learning_rate: 0.0, target_kl: 0.5}]",
+            "agent.extra_actors=[{name: neg, initial_alpha: 1.0, alpha_learning_rate: -1.0, target_kl: 0.5}]",
+            "agent.extra_actors=[{name: zero_a, initial_alpha: 0.0, alpha_learning_rate: 0.0, target_kl: 0.5}]",
         ):
             with (
                 self.subTest(override=override),
                 self.assertRaises((ValueError, OmegaConfBaseException)),
             ):
                 load_config(SMOKE, [override])
+        with self.assertRaises(ValueError):
+            load_config(
+                SMOKE,
+                [
+                    "agent.policy_ema=0.99",
+                    "agent.extra_actors=[{name: fixed_1x, initial_alpha: 0.5, alpha_learning_rate: 0.0, target_kl: 0.5}]",
+                ],
+            )
+        fixed_cfg = load_config(
+            SMOKE,
+            [
+                "agent.alpha_learning_rate=0.0",
+                "agent.extra_actors=[{name: fixed_0.3x, initial_alpha: 0.1, alpha_learning_rate: 0.0, target_kl: 0.5}]",
+            ],
+        )
+        self.assertEqual(fixed_cfg["agent"]["alpha_learning_rate"], 0.0)
+        self.assertEqual(len(fixed_cfg["agent"]["extra_actors"]), 1)
         config = load_config(
             SMOKE, ["init.modules=[prior]", "evaluation.latent=sample"]
         )
@@ -690,6 +1001,75 @@ class CVAERuntimeTests(unittest.TestCase):
             restore_checkpoint(resumed / "checkpoint.msgpack", agent=a)
             restore_checkpoint(full / "checkpoint.msgpack", agent=b)
             self.assertTrue(equal(pure_state(a), pure_state(b)))
+
+    def test_multi_head_experiment_resume_and_standalone_equivalence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            extra = [
+                {
+                    "name": "fixed_0.3x",
+                    "initial_alpha": 0.15,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                },
+                {
+                    "name": "adapt_0.3x",
+                    "initial_alpha": 1.0,
+                    "alpha_learning_rate": 0.0003,
+                    "target_kl": 0.15,
+                },
+            ]
+            multi_cfg = self.config(directory, "multi")
+            multi_cfg["train"].update(
+                stages=[{"name": "joint", "steps": 3}],
+                log_interval=1,
+                save_interval=2,
+                log_actor_gradients=True,
+                keep_checkpoints=True,
+            )
+            multi_cfg["agent"]["extra_actors"] = extra
+            part = run_experiment(multi_cfg, max_steps=2)
+            resumed = run_experiment(
+                load_config(part / "config.yaml"),
+                checkpoint=part / "checkpoint.msgpack",
+            )
+            multi_cfg["output_dir"] = str(Path(directory) / "multi_whole")
+            whole = run_experiment(multi_cfg)
+
+            a, b = cvae_agent(multi_cfg["agent"]), cvae_agent(multi_cfg["agent"])
+            restore_checkpoint(resumed / "checkpoint.msgpack", agent=a)
+            restore_checkpoint(whole / "checkpoint.msgpack", agent=b)
+            self.assertTrue(equal(pure_state(a), pure_state(b)))
+
+            # Compare against a standalone run matching `fixed_0.3x`.
+            single_cfg = self.config(directory, "single_fixed")
+            single_cfg["train"].update(
+                stages=[{"name": "joint", "steps": 3}],
+                log_interval=1,
+                save_interval=2,
+                log_actor_gradients=True,
+                keep_checkpoints=True,
+            )
+            single_cfg["agent"].update(
+                initial_alpha=0.15, alpha_learning_rate=0.0, target_kl=0.5
+            )
+            single = run_experiment(single_cfg)
+            s_agent = cvae_agent(single_cfg["agent"])
+            restore_checkpoint(single / "checkpoint.msgpack", agent=s_agent)
+            for l_m, l_s in zip(
+                jax.tree.leaves(pure_state(b.extra_actors["fixed_0.3x"])),
+                jax.tree.leaves(pure_state(s_agent.actor)),
+                strict=True,
+            ):
+                np.testing.assert_allclose(l_m, l_s, rtol=1e-5, atol=1e-6)
+            np.testing.assert_allclose(
+                float(b.extra_alphas["fixed_0.3x"]()), 0.15, rtol=1e-7
+            )
+            rows = [
+                json.loads(line)
+                for line in (whole / "metrics.jsonl").read_text().splitlines()
+            ]
+            self.assertIn("heads/fixed_0.3x/balance/grad_norm_q_train", rows[-1])
+            self.assertIn("heads/adapt_0.3x/balance/q_bc_cosine_train", rows[-1])
 
     def test_init_rules_and_prior_evaluation_keeps_source(self):
         with tempfile.TemporaryDirectory() as directory:
