@@ -293,6 +293,75 @@ class AgentTests(unittest.TestCase):
         rep.log_scale[...] = before["log_scale"]
         self.assertTrue(equal(before, pure_state(rep)))
 
+    def test_zero_actor_critic_weight_uses_only_latent_bc_gradient(self):
+        guided = seeded_agent(0, 6, 2, {**self.c, "bc_weight": 0.5})
+        bc_only = seeded_agent(
+            0, 6, 2, {**self.c, "bc_weight": 0.5, "actor_critic_weight": 0.0}
+        )
+        self.assertTrue(equal(pure_state(guided), pure_state(bc_only)))
+        s, a, _, goals = self.inputs()
+        rep = bc_only.representation
+        z_data = rep.latent(s, a)
+
+        def direct_bc(actor):
+            return 0.5 * jnp.square(actor(s, goals) - z_data).mean()
+
+        def configured(agent):
+            return nnx.grad(
+                lambda actor: agent.actor_terms(
+                    actor, agent.representation, s, goals, z_data
+                )[0]
+            )(agent.actor)
+
+        expected = nnx.grad(direct_bc)(bc_only.actor)
+        self.assertGreater(norm(expected), 0)
+        self.assertTrue(equal(expected, configured(bc_only)))
+        self.assertFalse(equal(expected, configured(guided)))
+
+    def test_both_actor_output_spaces_use_bc_and_critic_on_final_actions(self):
+        s, actions_data, _, goals = self.inputs()
+
+        def check(output_space):
+            agent = variant(
+                self.c,
+                actor_output_space=output_space,
+                bc_space="action",
+                bc_weight=0.5,
+            )
+            rep = agent.representation
+            z_data = rep.latent(s, actions_data)
+            before = pure_state(agent)
+
+            def expected_loss(actor):
+                output = actor(s, goals)
+                actions = rep.decode(s, output) if output_space == "latent" else output
+                score = rep.score(s, rep.latent(s, actions), goals)
+                return actor_loss(score, actions, actions_data, 0.5)[0]
+
+            def configured_loss(actor):
+                return agent.actor_terms(
+                    actor, rep, s, goals, z_data, actions_data
+                )[0]
+
+            self.assertTrue(
+                equal(nnx.grad(expected_loss)(agent.actor), nnx.grad(configured_loss)(agent.actor))
+            )
+            output = agent.actor(s, goals)
+            expected_actions = rep.decode(s, output) if output_space == "latent" else output
+            actual_actions = agent.policy()(s, goals)
+            np.testing.assert_allclose(actual_actions, expected_actions, atol=1e-6)
+            self.assertTrue(np.all(np.abs(actual_actions) <= 1))
+            metrics = agent.update(self.b, stage="actor")
+            after = pure_state(agent)
+            self.assertTrue(bool(metrics["numerics/finite"]))
+            self.assertFalse(equal(before["actor"], after["actor"]))
+            for key in ("representation", "representation_optimizer"):
+                self.assertTrue(equal(before[key], after[key]))
+
+        for output_space in ("action", "latent"):
+            with self.subTest(output_space=output_space):
+                check(output_space)
+
     def test_stage_ownership_and_joint_equals_separate_updates(self):
         before = pure_state(self.initial)
         states = {}

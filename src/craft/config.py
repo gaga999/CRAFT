@@ -6,6 +6,14 @@ from pathlib import Path
 
 from omegaconf import OmegaConf
 
+DEFAULT_ACTOR_CRITIC_WEIGHT = 1.0
+# Defaults for fields added after the original latent-actor checkpoint format.
+AGENT_COMPAT_DEFAULTS = {
+    "actor_critic_weight": DEFAULT_ACTOR_CRITIC_WEIGHT,
+    "actor_output_space": "latent",
+    "bc_space": "latent",
+}
+
 
 @dataclass
 class AgentConfig:
@@ -31,8 +39,11 @@ class AgentConfig:
     actor_width: int = 256
     actor_depth: int = 3
     actor_inputs: list[str] = field(default_factory=list)
+    actor_output_space: str = AGENT_COMPAT_DEFAULTS["actor_output_space"]
     guidance: str = "reencoded"
+    actor_critic_weight: float = DEFAULT_ACTOR_CRITIC_WEIGHT
     bc_weight: float = 1.0
+    bc_space: str = AGENT_COMPAT_DEFAULTS["bc_space"]
     bc_weighting: str = "none"
     advantage_beta: float = 1.0
     advantage_max_weight: float = 100.0
@@ -69,6 +80,7 @@ class StageConfig:
 @dataclass
 class TrainConfig:
     stages: list[StageConfig] = field(default_factory=lambda: [StageConfig()])
+    device_count: int = 1
     log_interval: int = 1000
     eval_interval: int = 50000
     save_interval: int = 10000
@@ -124,6 +136,7 @@ def finite_float(value, name, minimum=0, strict=True):
 
 
 def validate_agent(config):
+    config = {**AGENT_COMPAT_DEFAULTS, **config}
     expected = set(OmegaConf.to_container(OmegaConf.structured(AgentConfig)))
     if set(config) != expected:
         raise ValueError(
@@ -153,6 +166,7 @@ def validate_agent(config):
         finite_float(config[key], f"agent.{key}")
     for key in (
         "reconstruction_weight",
+        "actor_critic_weight",
         "bc_weight",
         "latent_noise",
         "weight_decay",
@@ -160,12 +174,16 @@ def validate_agent(config):
         "advantage_beta",
     ):
         finite_float(config[key], f"agent.{key}", strict=False)
+    if config["actor_critic_weight"] == config["bc_weight"] == 0:
+        raise ValueError("At least one actor loss weight must be positive")
     finite_float(config["max_scale"], "agent.max_scale", 1)
     finite_float(
         config["advantage_max_weight"], "agent.advantage_max_weight", 1, strict=False
     )
     choices = {
         "similarity": ("cosine", "dot"),
+        "actor_output_space": ("latent", "action"),
+        "bc_space": ("latent", "action"),
         "guidance": ("reencoded", "latent"),
         "bc_weighting": ("none", "advantage"),
         "advantage_baseline": ("actor", "batch"),
@@ -173,6 +191,13 @@ def validate_agent(config):
     for key, allowed in choices.items():
         if config[key] not in allowed:
             raise ValueError(f"agent.{key} must be one of {allowed}")
+    if config["actor_output_space"] == "action" and (
+        config["bc_space"] != "action" or config["guidance"] != "reencoded"
+    ):
+        raise ValueError(
+            "An action-output actor requires agent.bc_space=action and "
+            "agent.guidance=reencoded"
+        )
     inputs = config["actor_inputs"]
     if len(set(inputs)) != len(inputs) or not set(inputs) <= {
         "goal_embedding",
@@ -235,6 +260,12 @@ def validate_config(config):
     finite_float(config["data"]["discount"], "data.discount")
     if config["data"]["discount"] >= 1:
         raise ValueError("data.discount must be < 1")
+    device_count = config["train"].get("device_count", 1)
+    positive_int(device_count, "train.device_count")
+    if config["data"]["batch_size"] % device_count:
+        raise ValueError(
+            "Global data.batch_size must be divisible by train.device_count"
+        )
     if not config["train"]["stages"]:
         raise ValueError("At least one training stage is required")
     for stage in config["train"]["stages"]:

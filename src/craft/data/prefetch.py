@@ -40,6 +40,7 @@ class PrefetchBatches:
         workers=2,
         prefetch_batches=4,
         device_prefetch=2,
+        batch_sharding=None,
     ):
         for name, value, minimum in (
             ("batch_size", batch_size, 2),
@@ -54,7 +55,9 @@ class PrefetchBatches:
         self.workers, self.prefetch_batches = workers, prefetch_batches
         self._rng = deepcopy(dataset.rng)
         # Capture the caller's device context before entering a background thread.
-        self._device = jax.config.jax_default_device or jax.devices()[0]
+        self._placement = batch_sharding
+        if self._placement is None:
+            self._placement = jax.config.jax_default_device or jax.devices()[0]
         self._queue = Queue(maxsize=device_prefetch)
         self._stop = Event()
         self._thread = None
@@ -108,7 +111,9 @@ class PrefetchBatches:
                     future, state = pending.popleft()
                     host_batch = future.result()
                     self._put(
-                        PreparedBatch(jax.device_put(host_batch, self._device), state)
+                        PreparedBatch(
+                            jax.device_put(host_batch, self._placement), state
+                        )
                     )
                     if submitted < self.count and not self._stop.is_set():
                         submit()
@@ -134,7 +139,7 @@ class PrefetchBatches:
         else:
             indices, state = self._plan()
             item = PreparedBatch(
-                jax.device_put(self._gather(indices), self._device), state
+                jax.device_put(self._gather(indices), self._placement), state
             )
         if isinstance(item, WorkerFailure):
             raise item.error

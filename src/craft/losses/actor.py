@@ -1,6 +1,7 @@
-"""Latent actor objective: normalized critic score plus (weighted) latent BC.
+"""Actor objective: normalized critic score plus (weighted) chunk BC.
 
-L = -score / sg(mean|score|) + bc_weight * mean_i(w_i * mean((z_hat_i - sg(z_i))^2))
+L = -critic_weight * score / sg(mean|score|)
+    + bc_weight * mean_i(w_i * mean((prediction_i - sg(target_i))^2))
 
 The score normalization follows the reference CRL+AC actor (scale-invariant Q
 term). w_i = 1, or advantage weights exp(beta * A_i) clipped at max_weight,
@@ -18,11 +19,16 @@ def advantage_weights(data_score, baseline, beta, max_weight):
     return weights, advantage
 
 
-def actor_loss(score, z_hat, z_data, bc_weight, weights=None):
+def actor_loss(
+    score, prediction, target, bc_weight, weights=None, *, critic_weight=1.0
+):
     scale = jax.lax.stop_gradient(jnp.abs(score).mean() + 1e-6)
     q_loss = -score.mean() / scale
-    per_sample = jnp.square(z_hat - jax.lax.stop_gradient(z_data)).mean((1, 2))
+    per_sample = jnp.square(prediction - jax.lax.stop_gradient(target)).mean((1, 2))
     if weights is not None:
         per_sample = jax.lax.stop_gradient(weights) * per_sample
     bc = per_sample.mean()
-    return q_loss + bc_weight * bc, (q_loss, bc)
+    loss = bc_weight * bc
+    if critic_weight:
+        loss = critic_weight * q_loss + loss
+    return loss, (q_loss, bc)

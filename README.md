@@ -1,13 +1,11 @@
-# CRAFT latent-actor POC
+# CRAFT deterministic actor ablations
 
 **Contrastive Representation for Action Flow and Temporal Abstraction**
 
-A Flax NNX proof of concept that generates action chunks in a CRL-shaped
-latent space. The CRL state-action encoder produces a per-action latent that
-both feeds the contrastive head and decodes back to the chunk; an actor
-generates that latent and is guided by the critic score. Standard vector-state,
-continuous-action OGBench is supported. This is an experimental method, not a
-validated learning result.
+This branch compares two deterministic policies for vector-state OGBench.
+One generates latent tokens and decodes them into an action chunk. The other
+predicts the chunk directly. Both use the same contrastive representation
+and train a decoder on dataset actions.
 
 ## Run
 
@@ -39,8 +37,20 @@ CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda \
   uv run --extra cuda craft --config configs/experiment/cube_single_noisy.yaml
 ```
 
-`CUDA_VISIBLE_DEVICES` selects the GPU (one run uses one device). JAX
-preallocates 75% of GPU memory at startup; to share a GPU between runs, prefix
+`CUDA_VISIBLE_DEVICES` selects which GPU devices the process can see. The
+default uses one device. For two-device data parallel training on one host:
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 JAX_PLATFORMS=cuda \
+  uv run --extra cuda craft --config configs/experiment/cube_double_play.yaml train.device_count=2
+```
+
+`data.batch_size` stays global and must divide evenly across devices. The
+critic pairs every state-action embedding with every goal embedding in that
+global batch. Resume keeps the training device count in the original config.
+To run the two-device regression on a CPU host, set `JAX_NUM_CPU_DEVICES=2`.
+
+JAX preallocates 75% of GPU memory at startup; to share a GPU between runs, prefix
 one of these [memory options](https://docs.jax.dev/en/latest/gpu_memory_allocation.html):
 
 | Variable | Effect |
@@ -66,6 +76,14 @@ Settings and their evidence are in [method details](docs/method.md).
 
 ## Architecture
 
+The critic uses **unbalanced binary NCE**. Each row sums the binary losses
+for one positive and all other goals in the global batch, then the loss
+averages over rows. A batch of 1024 gives 1023 negatives per positive.
+This branch has no loss selector. The default in `zgen` at `87a58a3` is
+balanced binary NCE.
+
+The diagram shows the default latent actor with latent BC and re-encoded guidance.
+
 ```text
 (s, a_1..a_H) -> token Mixer -> action tokens -> Linear -> LayerNorm -> z [H, Z]
 s -> state encoder -> e_s;   phi = head([flatten(z); e_s]);   psi = goal_encoder(g)
@@ -74,7 +92,8 @@ critic logit: cosine  t * unit(phi).unit(psi) + b, t <= max_scale
               dot     phi.psi / sqrt(D) + b      (no normalization, no temperature)
 reconstruction: decoder(s, z~) -> A
 actor: (s, g[, sg psi(g), sg e_s(s)]) -> MLP -> LayerNorm -> z_hat -> decoder -> A_hat
-actor loss: -score(s, E(s, A_hat), g) / sg(mean|score|) + bc_weight * mean_i w_i |z_hat_i - sg(z_i)|^2
+actor loss: -actor_critic_weight * score(s, E(s, A_hat), g) / sg(mean|score|)
+            + bc_weight * mean_i w_i |z_hat_i - sg(z_i)|^2
 ```
 
 `score` is the logit without `b`, computed with the true state. With the default
@@ -86,6 +105,25 @@ reconstruction, AdamW with `weight_decay` on weight matrices) and actor weights
 through fixed representation weights and reads detached representation
 features. See [contracts](docs/interfaces.md) and [method decisions](docs/method.md).
 
+### Actor output and behavior cloning
+
+| `agent.actor_output_space` | `agent.bc_space` | Prediction compared with the dataset target |
+| --- | --- | --- |
+| `latent` | `latent` | Predicted tokens vs. encoded dataset tokens (default) |
+| `latent` | `action` | Decoded chunk vs. dataset actions |
+| `action` | `action` | Direct tanh output vs. dataset actions |
+
+To compare actor outputs with the same BC objective, run both commands
+with the same seed and BC weight. The direct actor bypasses the decoder
+and requires `guidance=reencoded`. Both critics score the encoded prediction.
+
+```bash
+uv run craft --config configs/experiment/cube_double_play.yaml \
+  agent.actor_output_space=latent agent.bc_space=action agent.guidance=reencoded
+uv run craft --config configs/experiment/cube_double_play.yaml \
+  agent.actor_output_space=action agent.bc_space=action agent.guidance=reencoded
+```
+
 ### Options
 
 | Key | Values | Effect |
@@ -93,6 +131,7 @@ features. See [contracts](docs/interfaces.md) and [method decisions](docs/method
 | `<component>_width`, `<component>_depth` | component: `action_encoder`, `state_encoder`, `goal_encoder`, `head`, `decoder`, `actor` | Capacity per component (`decoder_width`; `action_encoder_depth` is Mixer blocks; others are MLP hidden layers). Defaults reproduce the earlier shared-width model |
 | `similarity` | `cosine` (default), `dot` | Critic logit form; `max_scale` applies to `cosine` only |
 | `actor_inputs` | subset of `goal_embedding`, `state_embedding` | Extra detached actor inputs `psi(g)` and `e_s(s)` |
+| `actor_critic_weight` | nonnegative, `1.0` by default | Weight of the critic term in the actor loss. Set `0.0` with `bc_weighting: none` and positive `bc_weight` for BC alone in the chosen space |
 | `bc_weighting` | `none` (default), `advantage` | Per-sample BC weight `w = min(exp(advantage_beta * A), advantage_max_weight)`, `A = (score(s, z_data, g) - baseline) / sg(mean abs score)` |
 | `advantage_baseline` | `actor` (default), `batch` | `actor`: the actor's own guided score per sample. `batch`: the batch-mean dataset score, which mixes states and goals and so also favours easy goals |
 

@@ -4,12 +4,14 @@ import json
 from math import gcd
 from pathlib import Path
 
+import jax
+
 from craft.agents.craft import CRAFTAgent
-from craft.config import validate_config
+from craft.config import AGENT_COMPAT_DEFAULTS, validate_config
 from craft.data.offline import OfflineDataset, synthetic_dataset
 from craft.envs.factory import make_env, make_env_and_datasets
 from craft.evaluators.rollout import evaluate_rollouts
-from craft.trainers.offline import train_offline
+from craft.trainers.offline import train_offline, training_batch_sharding
 from craft.utils.checkpoint import (
     load_modules,
     read_checkpoint,
@@ -48,6 +50,10 @@ def check_restore(config, saved, *, evaluate):
     )
 
     def contract(value, key):
+        if key == "agent":
+            return {**AGENT_COMPAT_DEFAULTS, **value}
+        if key == "train":
+            return {"device_count": 1, **value}
         if key == "data":
             return {
                 k: v
@@ -90,6 +96,11 @@ def run_experiment(
         type(max_steps) is not int or max_steps < 1 or evaluate
     ):
         raise ValueError("--steps must be positive and is training-only")
+    batch_sharding = (
+        None
+        if evaluate
+        else training_batch_sharding(config["train"].get("device_count", 1))
+    )
     environment = provenance()
     saved = None
     if checkpoint is not None:
@@ -211,8 +222,11 @@ def run_experiment(
         logger = Logger(session, config)
 
         def evaluation_metrics():
+            device = (
+                None if batch_sharding is None else batch_sharding.mesh.devices.flat[0]
+            )
             return evaluate_rollouts(
-                agent.policy(),
+                agent.policy(device=device),
                 env,
                 engine=evaluation_engine,
                 **config["evaluation"],
@@ -240,11 +254,15 @@ def run_experiment(
             log_due = step % config["train"]["log_interval"] == 0
             eval_due = env is not None and step % config["train"]["eval_interval"] == 0
             if log_due and val is not None:
+                batch = val.sample(config["data"]["batch_size"])
+                horizons = horizon_batches(val, config["data"]["batch_size"])
+                if batch_sharding is not None:
+                    batch, horizons = jax.device_put((batch, horizons), batch_sharding)
                 metrics.update(
                     agent.validation_metrics(
-                        val.sample(config["data"]["batch_size"]),
+                        batch,
                         evaluation_engine.task_key(0),
-                        horizon_batches(val, config["data"]["batch_size"]),
+                        horizons,
                     )
                 )
             if eval_due:
@@ -265,6 +283,7 @@ def run_experiment(
                 workers=config["data"]["workers"],
                 prefetch_batches=config["data"]["prefetch_batches"],
                 device_prefetch=config["data"]["device_prefetch"],
+                batch_sharding=batch_sharding,
                 # Every log/eval/save step is a chunk end, so callbacks are unchanged.
                 steps_per_call=min(
                     100,

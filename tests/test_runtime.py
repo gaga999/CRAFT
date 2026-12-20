@@ -7,6 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
+import jax
 import numpy as np
 from flax import nnx
 from omegaconf.errors import OmegaConfBaseException
@@ -99,6 +100,9 @@ class ConfigTests(unittest.TestCase):
             "evaluation.execution_length=99",
             "seed=-1",
             "data.batch_size=1",
+            "train.device_count=0",
+            "train.device_count=3",
+            "train.device_count=true",
             "data.synthetic=1",
         ]:
             with (
@@ -113,6 +117,50 @@ class RuntimeTests(unittest.TestCase):
         config = load_config("configs/experiment/smoke.yaml")
         config["output_dir"] = str(Path(directory) / "run")
         return config
+
+    def test_two_device_global_batch_and_resume(self):
+        if len(jax.local_devices()) < 2:
+            self.skipTest("Set JAX_NUM_CPU_DEVICES=2 to exercise data parallelism")
+        with tempfile.TemporaryDirectory() as directory:
+            config = self.config(directory)
+            config["train"].update(
+                stages=[{"name": "joint", "steps": 4}],
+                log_interval=2,
+                save_interval=2,
+            )
+            single = run_experiment(config)
+            config["train"]["device_count"] = 2
+            dual = run_experiment(config)
+            partial = run_experiment(config, max_steps=2)
+            before = snapshot(partial)
+            resumed = run_experiment(
+                load_config(partial / "config.yaml"),
+                checkpoint=partial / "checkpoint.msgpack",
+            )
+            self.assertEqual(before, {p: (partial / p).read_bytes() for p in before})
+
+            def load(path):
+                agent = seeded_agent(0, 6, 2, config["agent"])
+                restore_checkpoint(path / "checkpoint.msgpack", agent=agent)
+                return agent
+
+            def losses(path):
+                records = [
+                    json.loads(line)
+                    for line in (path / "metrics.jsonl").read_text().splitlines()
+                ]
+                keys = ("critic/loss_train", "actor/q_loss_train", "actor/bc_train")
+                return [[record[key] for key in keys] for record in records]
+
+            np.testing.assert_allclose(
+                losses(single), losses(dual), rtol=1e-4, atol=1e-5
+            )
+            single_agent, dual_agent = load(single), load(dual)
+            dataset, _ = seeded_source()
+            assert_equivalent_training(
+                self, single_agent, dual_agent, 4, config["agent"], dataset.sample(8)
+            )
+            self.assertTrue(equal(pure_state(dual_agent), pure_state(load(resumed))))
 
     def test_fresh_run_collision_resume_and_metadata_preservation(self):
         with tempfile.TemporaryDirectory() as directory:

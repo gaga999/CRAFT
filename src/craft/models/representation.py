@@ -159,15 +159,11 @@ def actor_condition_dim(config):
     return sum(sizes[name] for name in config["actor_inputs"])
 
 
-class LatentActor(nnx.Module):
-    """Deterministic (s, g[, condition]) -> z on the encoder's latent set.
+class ChunkActor(nnx.Module):
+    """Shared deterministic MLP with one output per chunk step and channel."""
 
-    `condition` is the detached representation features named by
-    `actor_inputs`; the actor never updates the representation.
-    """
-
-    def __init__(self, observation_dim, config, *, rngs):
-        self.shape = (config["chunk_length"], config["latent_dim"])
+    def __init__(self, observation_dim, output_dim, config, *, rngs):
+        self.shape = (config["chunk_length"], output_dim)
         self.network = MLP(
             2 * observation_dim + actor_condition_dim(config),
             (config["actor_width"],) * config["actor_depth"],
@@ -179,4 +175,25 @@ class LatentActor(nnx.Module):
     def __call__(self, states, goals, condition=None):
         parts = [states, goals] + ([] if condition is None else [condition])
         out = self.network(jnp.concatenate(parts, -1))
-        return normalize_latent(out.reshape(states.shape[0], *self.shape))
+        return out.reshape(states.shape[0], *self.shape)
+
+
+class LatentActor(ChunkActor):
+    """Generate a deterministic chunk of normalized action latents."""
+
+    output_space = "latent"
+
+    def __init__(self, observation_dim, config, *, rngs):
+        super().__init__(observation_dim, config["latent_dim"], config, rngs=rngs)
+
+    def __call__(self, states, goals, condition=None):
+        return normalize_latent(super().__call__(states, goals, condition))
+
+
+class DirectActionActor(ChunkActor):
+    """Generate a deterministic chunk in the environment's [-1, 1] action space."""
+
+    output_space = "action"
+
+    def __call__(self, states, goals, condition=None):
+        return jnp.tanh(super().__call__(states, goals, condition))

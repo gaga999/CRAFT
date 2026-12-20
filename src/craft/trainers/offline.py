@@ -2,7 +2,26 @@
 
 from time import perf_counter
 
+import jax
+import numpy as np
+from flax import nnx
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
+
 from craft.data.prefetch import PrefetchBatches
+
+
+def training_batch_sharding(device_count):
+    """Shard the leading axis of the logical global batch on one host."""
+    if device_count == 1:
+        return None
+    devices = jax.local_devices()
+    if len(devices) < device_count:
+        raise ValueError(
+            f"train.device_count={device_count} requires that many visible JAX "
+            f"devices, but found {len(devices)}: {devices}"
+        )
+    mesh = Mesh(np.asarray(devices[:device_count]), ("batch",), (AxisType.Auto,))
+    return NamedSharding(mesh, PartitionSpec("batch"))
 
 
 def train_offline(
@@ -17,6 +36,7 @@ def train_offline(
     prefetch_batches=4,
     device_prefetch=2,
     steps_per_call=1,
+    batch_sharding=None,
 ):
     """Train through `stages`, dispatching up to `steps_per_call` updates at once.
 
@@ -35,6 +55,9 @@ def train_offline(
         raise ValueError("Checkpoint step is outside the stage schedule")
     end = total if max_steps is None else min(total, start + max_steps)
     step, offset = start, 0
+    if batch_sharding is not None:
+        replicated = NamedSharding(batch_sharding.mesh, PartitionSpec())
+        nnx.update(agent, jax.device_put(nnx.state(agent), replicated))
     with PrefetchBatches(
         dataset,
         batch_size,
@@ -42,6 +65,7 @@ def train_offline(
         workers=workers,
         prefetch_batches=prefetch_batches,
         device_prefetch=device_prefetch,
+        batch_sharding=batch_sharding,
     ) as batches:
         for stage in stages:
             stop = min(end, offset + stage["steps"])
