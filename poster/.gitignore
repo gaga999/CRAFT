@@ -1,0 +1,15 @@
+/poster.pdf
+*.aux
+*.log
+*.out
+*.fls
+*.fdb_latexmk
+*.synctex.gz*
+*.bbl
+*.blg
+*.bcf
+*.run.xml
+*.toc
+*.dvi
+*.xdv
+*.ps
