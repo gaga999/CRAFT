@@ -226,3 +226,22 @@ settings may change on resume. Ctrl-C saves the latest accepted update.
 | `policies/`, `evaluators/` | Inference composition and task rollouts |
 | `config.py`, `experiments.py`, `cli.py` | Strict settings, assembly, initialization, entry points |
 | `data/`, `envs/`, `trainers/`, `utils/` | Sampling, OGBench, scheduling, RNG/session/checkpoint services |
+
+## Cube Double Play diagnostics
+
+Use checkpoints trained on `cube-double-play-v0`. Replace the example paths
+with local checkpoint paths.
+
+```bash
+uv run python scripts/probe_goal_sensitivity.py runs/latent/checkpoint.msgpack
+uv run python scripts/probe_actor_handoff.py --baseline runs/reference/checkpoint.msgpack \
+  --latent runs/latent/checkpoint.msgpack --direct runs/direct/checkpoint.msgpack
+```
+
+- **Goal sensitivity** requires a latent actor. It compares critic rankings for
+  opposite arm movements from matched starts, then reports how much the actor's
+  tokens and executed action prefix change with the goal. This measures
+  directional sensitivity and does not establish grasp success.
+- **Actor handoff** evaluates Task 1 with replanning every two steps. It briefly
+  switches from the reference policy to each candidate and back. Compare paired
+  successes and failures only among episodes that reached the specified phase.
