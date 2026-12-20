@@ -61,6 +61,9 @@ def provenance():
         "python": platform.python_version(),
         "platform": platform.platform(),
         "devices": [str(device) for device in jax.devices()],
+        "XLA_PYTHON_CLIENT_PREALLOCATE": os.environ.get(
+            "XLA_PYTHON_CLIENT_PREALLOCATE"
+        ),
         "packages": {
             d.metadata["Name"]: d.version for d in importlib.metadata.distributions()
         },

@@ -4,11 +4,14 @@ import json
 from math import gcd
 from pathlib import Path
 
+from flax import nnx
+
 from craft.agents import create_agent
 from craft.config import upgrade_saved_config, validate_config
 from craft.data.offline import OfflineDataset, synthetic_dataset
 from craft.envs.factory import make_env, make_env_and_datasets
 from craft.evaluators.rollout import evaluate_rollouts
+from craft.models.cvae import GaussianPolicy
 from craft.trainers.offline import train_offline
 from craft.utils.checkpoint import (
     load_modules,
@@ -32,10 +35,43 @@ SAMPLING = (
 )
 
 
-def checkpoint_metadata(agent, config, training_engine, identity, environment):
+def action_prior_metadata(payload, config):
+    """Check the actor_experiment tanh-Gaussian contract before creating a run."""
+    source = json.loads(payload["run_state"])
+    model = source["config"]["agent"]
+    if (
+        model.get("method") != "cvae"
+        or model.get("actor_output") != "action"
+        or model.get("policy_inputs") != []
+        or model.get("goal_start", 0) != 0
+        or model["chunk_length"] != config["agent"]["chunk_length"]
+        or source["config"]["data"]["name"] != config["data"]["name"]
+    ):
+        raise ValueError(
+            "init.prior_checkpoint requires a matching action CVAE with raw states and goals, no policy_inputs and the same chunk_length"
+        )
+    if (
+        int(payload["agent"].get("prior_optimizer", {}).get("step", 0)) < 1
+        or source["step"] != int(payload["agent"]["step"])
+        or source["step"] < 1
+    ):
+        raise ValueError("Expected a trained prior and matching checkpoint step")
+    return {
+        "path": config["init"]["prior_checkpoint"],
+        "sha256": payload["checkpoint_sha256"],
+        "source_step": source["step"],
+        "policy_width": model["policy_width"],
+        "policy_depth": model["policy_depth"],
+    }
+
+
+def checkpoint_metadata(
+    agent, config, training_engine, identity, environment, prior=None
+):
     return {
         "step": int(agent.step[...]),
         "config": config,
+        "action_prior": prior,
         "dimensions": [agent.observation_dim, agent.action_dim],
         "dataset_identity": identity,
         "training_engine": training_engine.numpy_state(),
@@ -150,6 +186,13 @@ def run_experiment(
     initial = None
     if saved is None and not evaluate and config["init"]["checkpoint"] is not None:
         initial = read_checkpoint(config["init"]["checkpoint"])
+    prior = prior_payload = None
+    if config["init"]["prior_checkpoint"] is not None:
+        if saved is None:
+            prior_payload = read_checkpoint(config["init"]["prior_checkpoint"])
+            prior = action_prior_metadata(prior_payload, config)
+        else:
+            prior = saved["action_prior"]
     try:
         if evaluate:
             env = make_env(config["data"]["name"])
@@ -201,6 +244,31 @@ def run_experiment(
             rngs=training_engine.jax,
             batch_size=config["data"]["batch_size"],
         )
+        if prior is not None:
+            # Independent template RNG. Full restores use the embedded prior
+            # even if the original pretraining file has since moved.
+            agent.prior = GaussianPolicy(
+                observation_dim,
+                0,
+                {
+                    **prior,
+                    "goal_start": 0,
+                    "chunk_length": config["agent"]["chunk_length"],
+                },
+                action_dim=action_dim,
+                rngs=nnx.clone(training_engine.jax),
+            )
+            if prior_payload is not None:
+                meta = json.loads(prior_payload["run_state"])
+                if (
+                    meta["dimensions"] != [observation_dim, action_dim]
+                    or meta["dataset_identity"] != identity
+                ):
+                    raise ValueError(
+                        "Action prior dataset contents or dimensions differ"
+                    )
+                load_modules(prior_payload, agent=agent, modules=["prior"])
+                del prior_payload
         if initial is not None:
             source = json.loads(initial["run_state"])
             if source.get("dimensions") != [observation_dim, action_dim] or (
@@ -242,17 +310,20 @@ def run_experiment(
             # Fresh sessions are allocated only after data, model and
             # initialization checks pass, so failed setup writes nothing.
             config = dict(config)
-            session = allocate_session(
-                config,
-                mode="train",
-                initialization=None
-                if initial is None
-                else {
+            initialization = {}
+            if initial is not None:
+                initialization = {
                     "path": config["init"]["checkpoint"],
                     "sha256": initial["checkpoint_sha256"],
                     "modules": config["init"]["modules"],
                     "source_step": source["step"],
-                },
+                }
+            if prior is not None:
+                initialization["action_prior"] = prior
+            session = allocate_session(
+                config,
+                mode="train",
+                initialization=initialization or None,
             )
             config["output_dir"] = str(session)
         else:
@@ -293,7 +364,7 @@ def run_experiment(
                 session / "checkpoint.msgpack",
                 agent=agent,
                 run_state=checkpoint_metadata(
-                    agent, config, training_engine, identity, environment
+                    agent, config, training_engine, identity, environment, prior
                 ),
             )
 

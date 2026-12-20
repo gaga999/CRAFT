@@ -115,10 +115,15 @@ class GaussianRepresentation(Representation):
 
 
 class GaussianPolicy(nnx.Module):
-    """(s, g[, condition]) -> diagonal Gaussian over the chunk latent [B,H,Z]."""
+    """(s, g[, condition]) -> diagonal Gaussian over latent or pre-tanh action chunks."""
 
-    def __init__(self, observation_dim, condition_dim, config, *, rngs):
-        self.shape = (config["chunk_length"], config["latent_dim"])
+    def __init__(
+        self, observation_dim, condition_dim, config, *, rngs, action_dim=None
+    ):
+        self.shape = (
+            config["chunk_length"],
+            config["latent_dim"] if action_dim is None else action_dim,
+        )
         self.goal_start = config["goal_start"]
         self.network = MLP(
             2 * observation_dim + condition_dim,

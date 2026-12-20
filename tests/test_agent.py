@@ -705,6 +705,19 @@ class ActorOutputTests(unittest.TestCase):
             )
 
 
+VALIDATION_METRICS = {
+    f"{section}/{key}_val"
+    for section, keys in {
+        "critic": "loss top1 logit_positive logit_negative action_effect state_effect action_to_state_effect phi_norm psi_norm",
+        "decoder": "rec rec_first rec_noisy rec_shuffled data_cycle_mse",
+        "latent": "batch_std",
+        "actor": "score_data score_gain action_mse_rel goal_sensitivity bc weighted_bc q_loss bc_action bc_latent exploit_gap exploit_gap_abs score_direct score_executed latent_mse cycle_mse",
+        "balance": "crl_to_rec grad_norm_q grad_norm_bc q_to_bc",
+    }.items()
+    for key in keys.split()
+}
+
+
 class ContrastiveLossTests(unittest.TestCase):
     def test_contrastive_loss_variants_and_symmetric(self):
         logits = jnp.array(

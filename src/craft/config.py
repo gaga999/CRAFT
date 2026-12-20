@@ -45,6 +45,8 @@ class AgentConfig:
     # BC space: "output" (the actor's own), "action" (executed chunk vs data
     # chunk) or "latent" (actor latent z_hat or E(s, A_hat) vs data latent).
     bc_space: str = "output"
+    bc_target: str = "data"
+    prior_variance_floor: float = 0.001
     # "variance": divide BC by the batch data variance of its target space.
     bc_normalization: str = "none"
     bc_weighting: str = "none"
@@ -214,6 +216,7 @@ class EvaluationConfig:
 
 @dataclass
 class InitConfig:
+    prior_checkpoint: str | None = None
     checkpoint: str | None = None
     modules: list[str] = field(default_factory=lambda: ["representation", "actor"])
 
@@ -386,6 +389,7 @@ def _validate_craft(config):
         "actor_output": ("latent", "action"),
         "guidance": ("reencoded", "latent", "none"),
         "bc_space": ("output", "action", "latent"),
+        "bc_target": ("data", "prior_mean", "prior_variance"),
         "bc_normalization": ("none", "variance"),
         "bc_weighting": ("none", "advantage"),
         "advantage_baseline": ("actor", "batch"),
@@ -394,9 +398,18 @@ def _validate_craft(config):
     for key, allowed in choices.items():
         if config[key] not in allowed:
             raise ValueError(f"agent.{key} must be one of {allowed}")
-    if config["action_execution"] != "direct" and (
+    finite_float(config["prior_variance_floor"], "agent.prior_variance_floor")
+    if config["bc_target"] != "data" and (
         config["actor_output"] != "action"
+        or config["action_execution"] != "direct"
+        or config["bc_space"] == "latent"
+        or config["bc_normalization"] != "none"
+        or config["bc_weighting"] != "none"
     ):
+        raise ValueError(
+            "Prior BC requires direct action output and action BC without normalization or advantage weighting"
+        )
+    if config["action_execution"] != "direct" and (config["actor_output"] != "action"):
         raise ValueError(
             "agent.action_execution=reconstructed executes D(s, E(s, A_hat)) of an action output: it needs actor_output=action"
         )
@@ -417,6 +430,8 @@ LEGACY_AGENT_DEFAULTS = {
     "method": "craft",
     "actor_output": "latent",
     "bc_space": "output",
+    "bc_target": "data",
+    "prior_variance_floor": 0.001,
     "bc_normalization": "none",
     "contrastive_loss": "binary_nce",
     "contrastive_symmetric": False,
@@ -468,7 +483,14 @@ def upgrade_saved_config(config):
         agent = {**LEGACY_CVAE_DEFAULTS, **agent}
     evaluation = {**LEGACY_EVALUATION_DEFAULTS, **config["evaluation"]}
     data = {**LEGACY_DATA_DEFAULTS, **config["data"]}
-    return {**config, "agent": agent, "data": data, "evaluation": evaluation}
+    init = {"prior_checkpoint": None, **config.get("init", {})}
+    return {
+        **config,
+        "init": init,
+        "agent": agent,
+        "data": data,
+        "evaluation": evaluation,
+    }
 
 
 def load_config(path, overrides=()):
@@ -508,7 +530,11 @@ def load_config(path, overrides=()):
     config["data"]["directory"] = str(
         Path(config["data"]["directory"]).expanduser().resolve()
     )
-    for section, key in (("data", "path"), ("init", "checkpoint")):
+    for section, key in (
+        ("data", "path"),
+        ("init", "checkpoint"),
+        ("init", "prior_checkpoint"),
+    ):
         if config[section][key] is not None:
             config[section][key] = str(
                 Path(config[section][key]).expanduser().resolve()
@@ -581,6 +607,13 @@ def validate_config(config):
     if len(set(tasks)) != len(tasks):
         raise ValueError("task_ids must be unique")
     init = config["init"]
+    prior = init["prior_checkpoint"]
+    if prior is not None and (not isinstance(prior, str) or not prior.strip()):
+        raise ValueError("init.prior_checkpoint must be null or a checkpoint path")
+    if (config["agent"].get("bc_target", "data") != "data") != (prior is not None):
+        raise ValueError(
+            "Set init.prior_checkpoint exactly for prior_mean or prior_variance BC"
+        )
     modules = init["modules"]
     allowed = (
         ("representation", "prior", "actor")

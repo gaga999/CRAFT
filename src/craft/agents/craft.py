@@ -15,7 +15,8 @@ Gradient ownership:
   E(s, D(s, E(s, A_hat))). BC compares the actor's latent (z_hat, or
   E(s, A_hat)) with the dataset latent, its executed chunk (D(s, z_hat),
   A_hat, or D(s, E(s, A_hat))) with the dataset chunk
-  (`bc_space`; "output" is the actor's own space). Score and BC are
+  (`bc_space`; "output" is the actor's own space). Direct action BC can
+  target frozen prior moments instead, with no prior optimizer. Score and BC are
   differentiated THROUGH fixed representation weights; representation
   features fed to the actor are detached. The decoder and its reconstruction
   loss are trained identically in every actor mode. guidance "none" drops the
@@ -34,6 +35,7 @@ import optax
 from flax import nnx
 
 from craft.agents.common import FiniteUpdates, all_finite, optimizer
+from craft.losses.action_prior import action_moments
 from craft.losses.actor import actor_loss, advantage_weights, data_variance
 from craft.losses.contrastive import contrastive_loss, pairwise_auc
 from craft.losses.reconstruction import reconstruction_mse
@@ -74,6 +76,10 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
         self.contrastive_symmetric = config["contrastive_symmetric"]
         self.reconstruction_weight = config["reconstruction_weight"]
         self.bc_weight = config["bc_weight"]
+        self.bc_target = config["bc_target"]
+        self.prior_variance_floor = config["prior_variance_floor"]
+        # Attached only by checkpoint initialization or restore.
+        self.prior = nnx.data(None)
         self.bc_space = (
             config["actor_output"]
             if config["bc_space"] == "output"
@@ -157,7 +163,7 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
         """Actor loss on (s, g); shared by train and val.
 
         BC regresses the actor latent on `z_data` or the executed chunk on
-        `actions` (`bc_space`); both distances are reported as metrics.
+        data or prior means. Both raw data distances are reported as metrics.
         """
         output = generate(representation, actor, states, goals, self.actor_inputs)
         executed, latent, scored = self.actor_views(
@@ -187,6 +193,16 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
         prediction, target = (
             (latent, z_data) if self.bc_space == "latent" else (executed, actions)
         )
+        variance = None
+        if self.bc_target != "data":
+            if self.prior is None:
+                raise ValueError("Prior BC requires a loaded action prior")
+            target, var = action_moments(self.prior(states, goals))
+            info["prior_variance"] = var.mean()
+            info["prior_mse"] = jnp.square(target - actions).mean()
+            if self.bc_target == "prior_variance":
+                variance = jnp.maximum(var, self.prior_variance_floor)
+                info["floor_fraction"] = (var < self.prior_variance_floor).mean()
         loss, (q_loss, bc) = actor_loss(
             score,
             prediction,
@@ -195,11 +211,13 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
             weights,
             self.bc_normalize,
             guided,
+            variance=variance,
         )
         info.update(
             {
                 "q_loss": q_loss,
                 "bc": bc,
+                "weighted_bc": self.bc_weight * bc,
                 # Unweighted raw MSE in each space, whichever one is trained.
                 "bc_action": jnp.square(executed - actions).mean(),
                 "bc_latent": jnp.square(latent - z_data).mean(),
@@ -385,6 +403,9 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
             / action_variance,
             "actor/goal_sensitivity": reconstruction_mse(actions_hat, swapped)
             / action_variance,
+            "actor/bc": actor_info["bc"],
+            "actor/weighted_bc": actor_info["weighted_bc"],
+            "actor/q_loss": actor_info["q_loss"],
             "actor/bc_action": actor_info["bc_action"],
             "actor/bc_latent": actor_info["bc_latent"],
             "balance/crl_to_rec": crl_grad / (rec_grad + 1e-8),

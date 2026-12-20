@@ -11,11 +11,11 @@ validated learning result.
 
 ## Run
 
-> **`cvae` branch:** every shipped config runs the [CVAE baseline](#cvae-baseline)
+> **`cvae` branch:** configs under `configs/experiment/` run the [CVAE baseline](#cvae-baseline)
 > (`agent.method: cvae`) with its task's CRAFT representation, data and
 > schedule settings. CRAFT-only overrides below (`agent.actor_output`,
 > `agent.bc_weighting`, ...) need a CRAFT config, e.g.
-> `tests/fixtures/craft_smoke.yaml` or the configs on `main`.
+> `tests/fixtures/craft_smoke.yaml` or the configs under `configs/ablation/`.
 
 ```bash
 uv sync --locked
@@ -166,6 +166,30 @@ Compare `evaluation/overall_success`, `actor/score_gain_val`,
 `balance/q_to_bc_val`; `actor/bc_train` is in latent units for one mode and
 action units for the other (`actor/bc_action_*` and `actor/bc_latent_*` are
 both logged in every mode).
+
+## Frozen action prior BC
+
+From the repository root with the local cube-double-play action prior installed,
+run all three arms sequentially with the existing W&B project and naming policy.
+
+```bash
+XLA_PYTHON_CLIENT_PREALLOCATE=false uv run --locked --extra cuda python scripts/prior_bc.py
+```
+
+The [launcher](scripts/prior_bc.py) defaults to the local 450k snapshot.
+Use `--prior PATH` for another `actor_experiment` action CVAE checkpoint with
+raw state and goal inputs. The dataset fingerprints and chunk length must match.
+Use `--representation PATH --arms B C` to reuse the same CRAFT pretraining run.
+
+The [shared config](configs/ablation/cube_double_play_prior_bc.yaml) trains
+the representation and critic once. The three actors start identically and
+train alone for 300k updates each. A targets data. B and C load the same frozen
+prior via `init.prior_checkpoint`. They target the mean of the executed action
+`tanh(X)`, computed by Gaussian integration. C divides squared errors by the
+corresponding action variances floored at 0.001 to limit saturated coordinates.
+All arms average over batch, horizon and action dimensions. The launcher's
+weights roughly match initial BC gradient norms. Monitor
+`balance/q_to_bc_val` and `actor/weighted_bc_train` during learning.
 
 ## Actor BC 2x2 ablation
 

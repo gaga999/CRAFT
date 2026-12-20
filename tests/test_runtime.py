@@ -47,7 +47,7 @@ MANIPULATION = {
     "cube_triple_noisy": ("binary_nce", 1.0, 0.05, 0.01),
     "cube_quadruple_play": ("binary_nce", 0.1, 0.15, 0.01),
     "cube_quadruple_noisy": ("binary_nce", 0.3, 0.1, 0.01),
-    "puzzle_3x3_play": ("balanced_binary_nce", 0.01, 0.25, 0.01),
+    "puzzle_3x3_play": ("balanced_binary_nce", 0.01, 0.25, 0.1),
     "puzzle_3x3_noisy": ("balanced_binary_nce", 0.01, 0.5, 0.01),
     "puzzle_4x4_play": ("binary_nce", 0.01, 0.25, 0.3),
     "puzzle_4x4_noisy": ("binary_nce", 0.1, 0.25, 0.3),

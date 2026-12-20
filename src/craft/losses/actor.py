@@ -2,10 +2,12 @@
 
 L = -score / sg(mean|score|) + bc_weight * mean_i(w_i * mean((y_hat_i - sg(y_i))^2)) / v
 
-y is the dataset latent z or the dataset action chunk (`agent.bc_space`), so
+y is a dataset latent, dataset action or frozen prior action mean, so
 the raw BC scale depends on the space. v = 1, or with `normalize` the batch
 variance of y per output dimension, averaged over dimensions (stop-gradient):
 BC is then a fraction of the data spread in either space.
+For variance-weighted prior BC, divide each squared residual by its own
+frozen action variance before averaging over time and coordinates.
 
 The score normalization follows the reference CRL+AC actor (scale-invariant Q
 term). w_i = 1, or advantage weights exp(beta * A_i) clipped at max_weight,
@@ -29,7 +31,15 @@ def data_variance(target):
 
 
 def actor_loss(
-    score, prediction, target, bc_weight, weights=None, normalize=False, guided=True
+    score,
+    prediction,
+    target,
+    bc_weight,
+    weights=None,
+    normalize=False,
+    guided=True,
+    *,
+    variance=None,
 ):
     """`prediction`, `target`: [B, H, Z] latents or [B, H, A] action chunks.
 
@@ -41,7 +51,12 @@ def actor_loss(
     scale = jax.lax.stop_gradient(jnp.abs(score).mean() + 1e-6)
     q_loss = -score.mean() / scale
     target = jax.lax.stop_gradient(target)
-    per_sample = jnp.square(prediction - target).mean((1, 2))
+    squared = jnp.square(prediction - target)
+    if variance is not None:
+        if variance.shape != prediction.shape:
+            raise ValueError("Prior variance must match every action coordinate")
+        squared = squared / jax.lax.stop_gradient(variance)
+    per_sample = squared.mean((1, 2))
     if normalize:
         per_sample = per_sample / (data_variance(target) + 1e-6)
     if weights is not None:
