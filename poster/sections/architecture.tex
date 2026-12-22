@@ -1,4 +1,17 @@
 % !TeX root = ../poster.tex
 \heading{Architecture}
-\slot{\architectureheight}{[Full-width architecture diagram placeholder]}
-[Caption placeholder] Explain how to read the diagram. Define the inputs, outputs and symbols.
+\noindent\makebox[\linewidth][c]{%
+  \includegraphics[width=\linewidth,height=\architectureheight,keepaspectratio]{figures/Architecture.png}%
+}\par\vspace{3mm}
+\begin{list}{\textcolor{sectionblue}{\textbullet}}{%
+  \setlength{\leftmargin}{8mm}%
+  \setlength{\labelwidth}{5mm}%
+  \setlength{\labelsep}{3mm}%
+  \setlength{\topsep}{0pt}%
+  \setlength{\partopsep}{0pt}%
+  \setlength{\parsep}{0pt}%
+  \setlength{\itemsep}{2mm}%
+}
+\item The critic uses the posterior mean, and the decoder uses posterior samples for reconstruction and actor samples for guidance.
+\item Orange dashed arrows indicate parameter updates.
+\end{list}

@@ -1,7 +1,7 @@
 % !TeX program = xelatex
 \RequirePackage{fix-cm}
 \documentclass{article}
-\usepackage[paperwidth=841mm,paperheight=1189mm,margin=38mm]{geometry}
+\usepackage[paperwidth=841mm,paperheight=1189mm,hmargin=32mm,vmargin=38mm]{geometry}
 \usepackage{fontspec}
 \setmainfont{Arial}
 \usepackage{graphicx,xcolor}
@@ -19,14 +19,17 @@
 \newlength{\architectureheight}
 \setlength{\architectureheight}{326mm}
 \newlength{\comparisonheight}
-\setlength{\comparisonheight}{338mm}
+\setlength{\comparisonheight}{290mm}
 
 \newcommand{\posteremphasis}{\fontsize{38bp}{48bp}\selectfont}
+\newsavebox{\headingtext}
 \newcommand{\heading}[1]{%
-  \par\noindent\colorbox{sectionblue}{%
-    \begin{minipage}[c][29mm][c]{\linewidth}
-      \centering\fontsize{54bp}{64bp}\selectfont\bfseries\color{white}\strut #1\par
-    \end{minipage}}%
+  \par\noindent
+  \sbox{\headingtext}{\fontsize{54bp}{64bp}\selectfont\bfseries\color{white}#1}%
+  % Center the measured text inside a bar with a fixed height of 28 mm.
+  \colorbox{sectionblue}{\makebox[\linewidth][c]{%
+    \raisebox{\dimexpr(\dp\headingtext-\ht\headingtext)/2\relax}[14mm][14mm]{%
+      \usebox{\headingtext}}}}%
   \par\vspace{12mm}}
 \newcommand{\slot}[2]{%
   \par\noindent\colorbox{panel}{%
@@ -49,17 +52,25 @@
 \begin{document}
 \raggedright\color{ink}\fontsize{36bp}{45bp}\selectfont
 {\centering
-  {\fontsize{72bp}{85bp}\selectfont\bfseries [Research Title Placeholder]\par}
+  {\fontsize{72bp}{85bp}\selectfont\bfseries Leveraging Critic Representations
+for Action Chunk Generation \\ in Contrastive Reinforcement Learning\par}
   \vspace{9mm}
-  {\posteremphasis [Author names]\par}
+  {\posteremphasis
+    \mbox{Jie-Yuan Cheng\textsuperscript{1}},
+    \mbox{Wen-Ai Ho\textsuperscript{2}},
+    \mbox{Yu-Hung Cheng\textsuperscript{1}},
+    \mbox{Si-Xian Hsu\textsuperscript{2}},
+    \mbox{Yi-An Wang\textsuperscript{1}}\par}
   \vspace{4mm}
-  {\fontsize{34bp}{43bp}\selectfont [Affiliation]\par}
+  {\fontsize{34bp}{43bp}\selectfont
+    \textsuperscript{1} Department of Computer Science and Information Engineering, National Taiwan University\par
+    \textsuperscript{2} Department of Electrical Engineering, National Taiwan University\par}
 }
-\vspace{22mm}
+\vspace{10mm}
 
 \pair[140mm]{introduction}{takeaway}
-\vspace{27mm}
+\vspace{15mm}
 \input{sections/architecture}
-\vspace{26mm}
+\vspace{7mm}
 \pair{results}{mechanical_analysis}
 \end{document}
