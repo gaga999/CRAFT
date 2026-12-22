@@ -40,7 +40,8 @@ quadruple tasks tie at 0. Evaluation is latent mode / critic-ranked candidates,
 chunk executed open loop (5 steps). "Goal-side training" lists the options of
 [method.md](method.md#goal-side-training-options) (noise = critic and policy
 goal noise). The puzzle-4x5 margins (20 vs 19) are within one episode seed's
-noise.
+noise. Longer generated chunks (H = 10-50) are compared against this table in
+[chunk_length_ablation.md](chunk_length_ablation.md).
 
 ## Protocol check
 
@@ -94,14 +95,15 @@ for hundreds of steps. The play policy places 80% and moves another cube in 3%.
 Executing 1 or 2 steps per chunk, sampling latents, or ranking 8-32 candidates
 by the critic gives 0-1% (base 1-3%), so execution is not the bottleneck.
 
-Shift negatives fix the critic's precision but have not yet produced success
-(layout-aware, so not in `runs/best` unless confirmed above Table 1):
+Shift negatives fix the critic's precision and roughly double confirmed success
+(3.2% -> 6.0-6.8%), still below Table 1. They are layout-aware, so the
+candidates are kept in `runs/final_masked`, not `runs/best`:
 
 | cube-triple-noisy | 0 < 5 cm | 5 < 10 cm | 10 < 20 cm | Success (tuning seeds) |
 | --- | ---: | ---: | ---: | --- |
 | stored (600k) | 0.77 | 0.97 | 1.00 | 0.01-0.03 |
-| `negative`, 3-8 cm, weight 0.3-10 (120k) | 0.94-1.00 | 0.68-0.74 | 0.39-0.75 | at most 0.06 (400k) |
-| `rank`, 2-10 cm, weight 0.3-10 (100k) | 0.88-0.97 | 0.99-1.00 | 0.87-0.95 | at most 0.04 (400k; stopped at 420k) |
+| `negative`, 3-8 cm, weight 0.3-10 (120k) | 0.94-1.00 | 0.68-0.74 | 0.39-0.75 | at most 0.06 (400k); weight 0.3 confirmed 6.8% |
+| `rank`, 2-10 cm, weight 0.3-10 (100k) | 0.88-0.97 | 0.99-1.00 | 0.87-0.95 | at most 0.04 (400k); weight 10 confirmed 6.0%, the first successes on tasks 2-3 |
 
 The `rank` run is resumable from its 420k checkpoint
 (`runs/sweep/c3r/*/sessions/*/checkpoint.msgpack`, 600k planned).
