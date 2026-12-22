@@ -1,5 +1,19 @@
 % !TeX root = ../poster.tex
 \heading{Introduction}
-[Placeholder] Introduce the robotics task and explain why the problem matters.
-\par\vspace{7mm}
-State the research question and describe the limitation that motivates it.
+\begingroup
+\fontsize{34bp}{40bp}\selectfont
+\begin{list}{\textcolor{sectionblue}{\textbullet}}{%
+  \setlength{\leftmargin}{8mm}%
+  \setlength{\labelwidth}{5mm}%
+  \setlength{\labelsep}{3mm}%
+  \setlength{\topsep}{0pt}%
+  \setlength{\parsep}{0pt}%
+  \setlength{\itemsep}{4mm}%
+}
+\item \textcolor{sectionblue}{\textbf{Contrastive RL}} learns goal-reaching representations from unlabeled trajectories without requiring manually designed rewards.
+\item \textcolor{sectionblue}{\textbf{Action Chunking}} provides richer information about future goals, enabling the critic to learn more informative representations.
+\item \textcolor{sectionblue}{\textbf{Policy Extraction Bottleneck}} --- With longer chunks, policy performance can decline despite improved critic~representations.
+\item \textcolor{sectionblue}{\textbf{Our Approach}} --- We extend the role of critic representations from action evaluation to action generation, training a latent actor to generate action chunks in a shared representation space.
+\end{list}
+\vspace{4mm}
+\endgroup
