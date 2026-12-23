@@ -67,11 +67,15 @@ VALIDATION_METRICS = {
         "prior/goal_sensitivity",
         "prior/rt_score_gap",
         "prior/rt_mse",
+        "prior/sample_rt_score_gap",
+        "prior/sample_rt_mse",
         "actor/score_gain",
         "actor/action_mse_rel",
         "actor/goal_sensitivity",
         "actor/rt_score_gap",
         "actor/rt_mse",
+        "actor/sample_rt_score_gap",
+        "actor/sample_rt_mse",
         "actor/cycle_mse_rel",
         "actor/sample_score_drop",
         "actor/std_ratio",
@@ -1318,6 +1322,9 @@ class CVAEAgentTests(unittest.TestCase):
         ):
             self.assertIn(f"{prefix}/rt_score_gap_val", val)
             self.assertIn(f"{prefix}/rt_mse_val", val)
+            if prefix != "data":
+                self.assertIn(f"{prefix}/sample_rt_score_gap_val", val)
+                self.assertIn(f"{prefix}/sample_rt_mse_val", val)
         self.assertIn("prior/kl_val", val)
         self.assertIn("prior/nll_val", val)
         self.assertIn("heads/lat_fix/actor/cycle_mse_rel_val", val)
@@ -1342,7 +1349,8 @@ class CVAEAgentTests(unittest.TestCase):
         )
         cond = agent.condition(s, goals)
         act_head = agent.extra_actors["act_fix"]
-        act_actions = act_head.execute(rep, s, act_head(s, goals, cond)[0])
+        act_dist = act_head(s, goals, cond)
+        act_actions = act_head.execute(rep, s, act_dist[0])
         expected_act = roundtrip_metrics(rep, s, act_actions, goals, action_variance)
         np.testing.assert_allclose(
             val["heads/act_fix/actor/rt_score_gap_val"],
@@ -1353,6 +1361,27 @@ class CVAEAgentTests(unittest.TestCase):
         np.testing.assert_allclose(
             val["heads/act_fix/actor/rt_mse_val"],
             expected_act["rt_mse"],
+            rtol=1e-6,
+            atol=1e-7,
+        )
+        _, _, sample_key = jax.random.split(jax.random.key(0), 3)
+        from craft.models.cvae import sample as sample_dist
+
+        sampled_act_actions = act_head.execute(
+            rep, s, sample_dist(act_dist, sample_key)
+        )
+        expected_sample_act = roundtrip_metrics(
+            rep, s, sampled_act_actions, goals, action_variance
+        )
+        np.testing.assert_allclose(
+            val["heads/act_fix/actor/sample_rt_score_gap_val"],
+            expected_sample_act["rt_score_gap"],
+            rtol=1e-6,
+            atol=1e-7,
+        )
+        np.testing.assert_allclose(
+            val["heads/act_fix/actor/sample_rt_mse_val"],
+            expected_sample_act["rt_mse"],
             rtol=1e-6,
             atol=1e-7,
         )
@@ -1628,6 +1657,56 @@ class CVAEAgentTests(unittest.TestCase):
             self.assertTrue(equal(pure_state(agent), pure_state(restored)))
         val = agent.validation_metrics(self.b, jax.random.key(0), {})
         json.dumps({k: float(v) for k, v in val.items()}, allow_nan=False)
+
+    def test_primary_head_blocks_crossing_exp_overflow_boundary(self):
+        cfg = {
+            **self.c,
+            "actor_output": "action",
+            "initial_alpha": 1.0,
+            "alpha_learning_rate": 0.05,
+            "target_kl": 0.05,
+        }
+        agent = cvae_agent(cfg, seed=61)
+        agent.actor_gradient_interval = 1
+        agent._initialize_actor("joint")
+        neg_grad = nnx.grad(lambda m: -m.value[...])(agent.alpha)
+        agent.alpha_optimizer.update(agent.alpha, neg_grad)
+        agent.alpha.value[...] = jnp.array(88.70, jnp.float32)
+
+        # Confirm pre-update grad is finite while unguarded candidate crosses exp=+inf.
+        probe_alpha = nnx.clone(agent.alpha)
+        probe_opt = nnx.clone(agent.alpha_optimizer)
+        step_grad = nnx.grad(lambda m: m() * jnp.array(0.05, jnp.float32))(probe_alpha)
+        self.assertTrue(bool(jnp.isfinite(step_grad["value"][...])))
+        probe_opt.update(probe_alpha, step_grad)
+        self.assertGreater(float(probe_alpha.value[...]), 88.7228)
+        self.assertFalse(bool(jnp.isfinite(probe_alpha())))
+
+        before = pure_state(agent)
+        out = agent.update(self.b, stage="joint")
+        self.assertFalse(bool(out["numerics/finite"]))
+        self.assertTrue(equal(before, pure_state(agent)))
+        self.assertTrue(bool(jnp.isfinite(agent.alpha())))
+        val = agent.validation_metrics(self.b, jax.random.key(0), {})
+        json.dumps({k: float(v) for k, v in val.items()}, allow_nan=False)
+
+    def test_action_nll_and_gradients_are_finite_at_extremes(self):
+        actions = jnp.array([-1.0, -0.999, 0.0, 0.999, 1.0], dtype=jnp.float32)
+        for mean_val in (-50.0, 0.0, 50.0):
+            for log_std_val in (-10.0, 0.0, 2.0):
+                with self.subTest(mean=mean_val, log_std=log_std_val):
+                    mean = jnp.full_like(actions, mean_val)
+                    log_std = jnp.full_like(actions, log_std_val)
+                    loss, (dm, ds) = jax.value_and_grad(
+                        lambda m, s: action_nll(actions, (m, s)), (0, 1)
+                    )(mean, log_std)
+                    self.assertTrue(bool(jnp.isfinite(loss)), (mean_val, log_std_val, loss))
+                    self.assertTrue(
+                        bool(jnp.isfinite(dm).all()), (mean_val, log_std_val, dm)
+                    )
+                    self.assertTrue(
+                        bool(jnp.isfinite(ds).all()), (mean_val, log_std_val, ds)
+                    )
 
 
 class CVAEConfigTests(unittest.TestCase):

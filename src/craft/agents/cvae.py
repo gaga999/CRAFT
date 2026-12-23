@@ -795,6 +795,18 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             else:
                 clamped = jnp.float32(0.0)
             metrics["actor/alpha_clamped_train"] = clamped
+        for name in grads:
+            finite = (
+                finite
+                & all_finite(nnx.state(getattr(self, name)))
+                & all_finite(nnx.state(getattr(self, f"{name}_optimizer")))
+            )
+        if stage != "representation":
+            finite = (
+                finite
+                & all_finite(nnx.state(self.alpha))
+                & jnp.isfinite(self.alpha())
+            )
 
         def rollback_if_failed(module, old_state, ok):
             nnx.update(
@@ -1015,11 +1027,17 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         def policy_metrics(module, distribution):
             mean = distribution[0]
             actions = module.execute(rep, s, mean)
+            sampled_actions = module.execute(
+                rep, s, sample(distribution, sample_key)
+            )
             swapped_goals = roll(goals)
             swapped = module.execute(
                 rep, s, module(s, swapped_goals, self.condition(s, swapped_goals))[0]
             )
             rt = roundtrip_metrics(rep, s, actions, goals, action_variance)
+            sample_rt = roundtrip_metrics(
+                rep, s, sampled_actions, goals, action_variance
+            )
             return actions, {
                 "score_gain": (
                     self.guided_score(s, mean, goals, policy=module) - data_score
@@ -1028,6 +1046,8 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 "goal_sensitivity": reconstruction_mse(actions, swapped)
                 / action_variance,
                 **rt,
+                "sample_rt_score_gap": sample_rt["rt_score_gap"],
+                "sample_rt_mse": sample_rt["rt_mse"],
             }
 
         _, prior_info = policy_metrics(self.prior, prior)
