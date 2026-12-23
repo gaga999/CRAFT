@@ -1545,7 +1545,7 @@ class CVAEAgentTests(unittest.TestCase):
                     "name": "act_bad",
                     "initial_alpha": 1.0,
                     "alpha_learning_rate": 0.05,
-                    "target_kl": 1e-7,
+                    "target_kl": 0.05,
                     "output_space": "action",
                 },
                 {
@@ -1559,26 +1559,53 @@ class CVAEAgentTests(unittest.TestCase):
         }
         agent = cvae_agent(cfg, seed=59)
         agent.actor_gradient_interval = 1
-        # Warm up 1 step so actor_init=prior completes and KL > target_kl pushes alpha up.
-        self.assertTrue(bool(agent.update(self.b, stage="joint")["numerics/finite"]))
+        # Copy priors into actors once without moving act_bad away from action_prior,
+        # so on the test step kl == 0 (pre-update actor/alpha grads stay strictly finite).
+        agent._initialize_actor("joint")
+        # Warm up only act_bad's alpha_optimizer momentum with a negative gradient
+        # (as when KL > target_kl), so the next step pushes log_alpha upward past 88.7228.
+        neg_grad = nnx.grad(lambda m: -m.value[...])(agent.extra_alphas["act_bad"])
+        agent.extra_alpha_optimizers["act_bad"].update(
+            agent.extra_alphas["act_bad"], neg_grad
+        )
         agent.extra_alphas["act_bad"].value[...] = jnp.array(88.70, jnp.float32)
         self.assertTrue(bool(jnp.isfinite(agent.extra_alphas["act_bad"]())))
+
+        # Verify pre-update gradient is finite while unguarded Adam step crosses exp=+inf,
+        # ensuring this test cannot false-pass via pre-update rejection alone.
+        probe_alpha = nnx.clone(agent.extra_alphas["act_bad"])
+        probe_opt = nnx.clone(agent.extra_alpha_optimizers["act_bad"])
+        step_alpha_grad = nnx.grad(lambda m: m() * jnp.array(0.05, jnp.float32))(
+            probe_alpha
+        )
+        self.assertTrue(bool(jnp.isfinite(step_alpha_grad["value"][...])))
+        probe_opt.update(probe_alpha, step_alpha_grad)
+        self.assertGreater(float(probe_alpha.value[...]), 88.7228)
+        self.assertFalse(bool(jnp.isfinite(probe_alpha())))
+
         bad_actor_before = pure_state(agent.extra_actors["act_bad"])
+        bad_actor_opt_before = pure_state(agent.extra_actor_optimizers["act_bad"])
         bad_alpha_before = pure_state(agent.extra_alphas["act_bad"])
         bad_alpha_opt_before = pure_state(agent.extra_alpha_optimizers["act_bad"])
+        ok_actor_before = pure_state(agent.extra_actors["act_ok"])
 
-        rejected_seen = 0
-        for _ in range(4):
-            out = agent.update(self.b, stage="joint")
-            self.assertTrue(bool(out["numerics/finite"]))
-            self.assertTrue(bool(jnp.isfinite(agent.extra_alphas["act_bad"]())))
-            if float(out["heads/act_bad/numerics/finite_train"]) == 0.0:
-                rejected_seen += 1
-        self.assertGreaterEqual(rejected_seen, 1)
-        self.assertEqual(
-            int(agent.extra_rejected_steps["act_bad"][...]), rejected_seen
+        out = agent.update(self.b, stage="joint")
+        self.assertTrue(bool(out["numerics/finite"]))
+        self.assertEqual(float(out["heads/act_bad/numerics/finite_train"]), 0.0)
+        self.assertEqual(int(agent.extra_rejected_steps["act_bad"][...]), 1)
+        self.assertEqual(float(out["heads/act_ok/numerics/finite_train"]), 1.0)
+        self.assertEqual(float(out["heads/lat_ok/numerics/finite_train"]), 1.0)
+        self.assertTrue(bool(jnp.isfinite(agent.extra_alphas["act_bad"]())))
+        # All four state trees of act_bad rolled back atomically; healthy heads updated.
+        self.assertTrue(
+            equal(bad_actor_before, pure_state(agent.extra_actors["act_bad"]))
         )
-        # Every rejected step left the overflowing head rolled back to its finite pre-boundary state.
+        self.assertTrue(
+            equal(
+                bad_actor_opt_before,
+                pure_state(agent.extra_actor_optimizers["act_bad"]),
+            )
+        )
         self.assertTrue(
             equal(bad_alpha_before, pure_state(agent.extra_alphas["act_bad"]))
         )
@@ -1588,8 +1615,8 @@ class CVAEAgentTests(unittest.TestCase):
                 pure_state(agent.extra_alpha_optimizers["act_bad"]),
             )
         )
-        self.assertTrue(
-            equal(bad_actor_before, pure_state(agent.extra_actors["act_bad"]))
+        self.assertFalse(
+            equal(ok_actor_before, pure_state(agent.extra_actors["act_ok"]))
         )
 
         # Checkpoint save/restore and strict JSON validation serialization both succeed.
