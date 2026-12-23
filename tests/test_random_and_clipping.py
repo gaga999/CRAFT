@@ -24,6 +24,35 @@ from craft.utils.random import make_random_engines
 
 
 class EngineTests(unittest.TestCase):
+    def test_standalone_seed_changes_both_rollout_streams_only(self):
+        base, original = make_random_engines(0)
+        legacy = (np.random.random(), random.random())
+        train, selected = make_random_engines(0, evaluation_seed=12345)
+        self.assertEqual(legacy, (np.random.random(), random.random()))
+        self.assertEqual(base.numpy_state(), train.numpy_state())
+        np.testing.assert_array_equal(
+            jax.random.key_data(base.jax.updates()),
+            jax.random.key_data(train.jax.updates()),
+        )
+        for override in (True, -1, 2**32, 0.5):
+            with self.assertRaises(ValueError):
+                make_random_engines(0, evaluation_seed=override)
+        reference = make_random_engines(12345)[1]
+        fresh = make_random_engines(0, evaluation_seed=777)[1]
+        self.assertEqual(reference.episode_seed(2, 4), selected.episode_seed(2, 4))
+        np.testing.assert_array_equal(
+            jax.random.key_data(reference.task_key(2)),
+            jax.random.key_data(selected.task_key(2)),
+        )
+        for other in (original, fresh):
+            self.assertNotEqual(other.episode_seed(2, 4), selected.episode_seed(2, 4))
+            self.assertFalse(
+                np.array_equal(
+                    jax.random.key_data(other.task_key(2)),
+                    jax.random.key_data(selected.task_key(2)),
+                )
+            )
+
     def test_seeded_globals_and_independent_streams(self):
         train, evaluation = make_random_engines(17)
         expected_legacy = (np.random.random(), random.random())

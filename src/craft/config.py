@@ -72,6 +72,7 @@ class CVAEAgentConfig:
     representation keys. KL terms are per latent dimension."""
 
     method: str = "cvae"
+    actor_output: str = "latent"
     chunk_length: int = 5
     action_encoder_width: int = 128
     action_encoder_depth: int = 4
@@ -204,6 +205,7 @@ class TrainConfig:
     save_interval: int = 10000
     log_actor_gradients: bool = False
     keep_checkpoints: bool = False
+    keep_snapshots: bool = False
 
 
 @dataclass
@@ -319,6 +321,8 @@ def _validate_inputs(inputs, name):
 
 
 def _validate_cvae(config):
+    if config["actor_output"] not in ("latent", "action"):
+        raise ValueError("agent.actor_output must be latent or action")
     positive_int(config["latent_dim"], "agent.latent_dim")
     for key in ("policy_width", "policy_depth", "critic_ensemble"):
         positive_int(config[key], f"agent.{key}")
@@ -446,6 +450,7 @@ LEGACY_AGENT_DEFAULTS = {
 
 
 LEGACY_CVAE_DEFAULTS = {
+    "actor_output": "latent",
     "critic_ensemble": 1,
     "policy_ema": 0.0,
     "mixed_precision": False,
@@ -493,6 +498,7 @@ def upgrade_saved_config(config):
     train = {
         "log_actor_gradients": False,
         "keep_checkpoints": False,
+        "keep_snapshots": False,
         **config["train"],
     }
     return {
@@ -588,7 +594,7 @@ def validate_config(config):
         raise ValueError("Training schedule exceeds int32 step capacity")
     for key in ("log_interval", "eval_interval", "save_interval"):
         positive_int(config["train"][key], f"train.{key}")
-    for key in ("log_actor_gradients", "keep_checkpoints"):
+    for key in ("log_actor_gradients", "keep_checkpoints", "keep_snapshots"):
         if type(config["train"][key]) is not bool:
             raise ValueError(f"train.{key} must be a bool")
     if config["train"]["log_actor_gradients"] and config["agent"]["method"] != "cvae":

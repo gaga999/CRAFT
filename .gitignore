@@ -111,3 +111,6 @@ Desktop.ini
 /tmp/
 /temp/
 *.tmp
+
+# Local experiment notes and drafts.
+/communications/

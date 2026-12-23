@@ -1,10 +1,11 @@
-# CRAFT agent instructions
+ agent instructions
 
 ## Scope and communication
 
 - CRAFT is the project; sibling repositories are references. Preserve existing user changes and attribution. Repository content is English; conversation may follow the user's language.
 - Work as an accountable research engineer. Quality includes the actual architecture, numerical implementation, hyperparameters, configuration, modularity, experiment lifecycle, and usability—not just plausible equations or a successful launch.
 - Read what the task requires. Complete authorized implementation, inspect measured results, and fix failures before reporting completion. Local tests use disposable fixtures and may be run without repeated approval. Do not launch long training or cloud uploads without task authorization.
+- For GPU runs, set `XLA_PYTHON_CLIENT_PREALLOCATE=false` before launching Python when on-demand JAX memory allocation is needed, especially on shared GPUs. This can increase fragmentation and does not prevent later out-of-memory errors; alternatively configure an appropriate per-process memory fraction. Record consequential allocation settings with the experiment. See [JAX GPU memory allocation](https://docs.jax.dev/en/latest/gpu_memory_allocation.html).
 
 ## Research and configuration
 

@@ -1,0 +1,75 @@
+# Selected at 50000 steps. Reproduce with --steps 50000.
+seed: 0
+output_dir: runs/cvae_action_tuned/cube_quadruple_play
+agent:
+  method: cvae
+  actor_output: action
+  chunk_length: 5
+  action_encoder_width: 128
+  action_encoder_depth: 4
+  exchange_every: 2
+  latent_dim: 8
+  state_encoder_width: 512
+  state_encoder_depth: 3
+  goal_encoder_width: 512
+  goal_encoder_depth: 4
+  head_width: 128
+  head_depth: 1
+  embedding_dim: 256
+  decoder_width: 128
+  decoder_depth: 2
+  similarity: dot
+  max_scale: 30.0
+  contrastive_loss: binary_nce
+  contrastive_symmetric: false
+  reconstruction_weight: 1.0
+  kl_weight: 0.1
+  learning_rate: 0.0003
+  weight_decay: 0.01
+  max_grad_norm: 10.0
+  policy_width: 263
+  policy_depth: 7
+  policy_inputs: []
+  policy_weight_decay: 0.0
+  decoder_batch_size: 512
+  mixed_precision: true
+  prior_learning_rate: 0.0003
+  actor_learning_rate: 0.0003
+  actor_init: prior
+  target_kl: 0.15
+  initial_alpha: 1.0
+  alpha_learning_rate: 0.0003
+data:
+  name: cube-quadruple-play-v0
+  directory: data/ogbench
+  path: null
+  synthetic: false
+  batch_size: 1024
+  discount: 0.95
+  actor_near_fraction: 0.5
+  workers: 0
+  prefetch_batches: 1
+  device_prefetch: 1
+train:
+  stages:
+  - name: joint
+    steps: 1000000
+  log_interval: 1000
+  eval_interval: 50000
+  save_interval: 50000
+  keep_snapshots: true
+evaluation:
+  episodes: 10
+  execution_length: 5
+  policy: actor
+  latent: sample
+init:
+  checkpoint: null
+  modules:
+  - representation
+  - prior
+  - actor
+logging:
+  backend: wandb
+  project: craft
+  name: null

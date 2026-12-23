@@ -87,8 +87,17 @@ def run_experiment(
     max_steps=None,
     destination=None,
     allow_code_change=False,
+    evaluation_seed=None,
 ):
     validate_config(config)
+    if evaluation_seed is not None and (
+        not evaluate
+        or type(evaluation_seed) is not int
+        or not 0 <= evaluation_seed < 2**32
+    ):
+        raise ValueError(
+            "evaluation_seed requires standalone evaluation and an integer in [0, 2**32)"
+        )
     if not evaluate and config["data"]["path"] is not None:
         path = Path(config["data"]["path"])
         if not path.is_file() or not path.with_name(path.stem + "-val.npz").is_file():
@@ -121,7 +130,9 @@ def run_experiment(
         raise ValueError(
             "--output-dir is evaluation-only; use output_dir=... for new training"
         )
-    training_engine, evaluation_engine = make_random_engines(config["seed"])
+    training_engine, evaluation_engine = make_random_engines(
+        config["seed"], evaluation_seed=evaluation_seed
+    )
     env = logger = session = agent = data = val = None
     identity = None
     initial = None
@@ -193,11 +204,9 @@ def run_experiment(
                 raise ValueError(
                     f"init.checkpoint is a {source_agent['method']!r} run but agent.method is {config['agent']['method']!r}; their modules differ"
                 )
-            if (
-                config["agent"]["method"] == "craft"
-                and "actor" in config["init"]["modules"]
-                and source_agent["actor_output"] != config["agent"]["actor_output"]
-            ):
+            if {"actor", "prior"}.intersection(
+                config["init"]["modules"]
+            ) and source_agent["actor_output"] != config["agent"]["actor_output"]:
                 raise ValueError(
                     f"init.checkpoint has a {source_agent['actor_output']!r}-output actor but agent.actor_output is {config['agent']['actor_output']!r}; use init.modules=[representation]"
                 )
@@ -238,6 +247,7 @@ def run_experiment(
                 destination=destination,
                 allow_code_change=allow_code_change,
                 checkpoint_sha256=payload["checkpoint_sha256"],
+                evaluation_seed=evaluation_engine.seed if evaluate else None,
             )
         write_json(
             session / "dataset.json",
@@ -258,13 +268,14 @@ def run_experiment(
             )
             return session
 
+        latest_checkpoint = session / "checkpoint.msgpack"
+
         def save(*, keep=False):
-            path = session / "checkpoint.msgpack"
             state = checkpoint_metadata(
                 agent, config, training_engine, identity, environment
             )
             save_checkpoint(
-                path,
+                latest_checkpoint,
                 agent=agent,
                 run_state=state,
             )
@@ -273,7 +284,7 @@ def run_experiment(
                 snapshots.mkdir(exist_ok=True)
                 snapshot = snapshots / f"step-{state['step']:08d}.msgpack"
                 if not snapshot.exists():
-                    snapshot.hardlink_to(path)
+                    snapshot.hardlink_to(latest_checkpoint)
 
         def on_step(step, stage, metrics):
             # One merged log per step avoids W&B dropping same-step evaluation.
@@ -297,6 +308,12 @@ def run_experiment(
                 logger.log(metrics, step=step)
             if step % config["train"]["save_interval"] == 0:
                 save(keep=True)
+                if config["train"]["keep_snapshots"]:
+                    # save_checkpoint atomically replaces the latest file, so
+                    # its next write leaves this archived inode intact.
+                    (session / f"snapshot-{step}.msgpack").hardlink_to(
+                        latest_checkpoint
+                    )
 
         try:
             train_offline(
