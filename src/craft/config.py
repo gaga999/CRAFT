@@ -64,6 +64,8 @@ class CVAEActorHeadConfig:
     initial_alpha: float = 1.0
     alpha_learning_rate: float = 0.0
     target_kl: float = 0.5
+    output_space: str | None = None
+    max_alpha: float | None = None
 
 
 @dataclass
@@ -155,6 +157,8 @@ class CVAEAgentConfig:
     target_kl: float = 0.5
     initial_alpha: float = 1.0
     alpha_learning_rate: float = 0.0003
+    # Optional upper cap on dual alpha; null preserves unbounded native dual updates.
+    max_alpha: float | None = None
     # Auxiliary (actor, alpha) heads trained synchronously on the shared
     # representation and prior during joint training. Empty keeps single-head layout.
     extra_actors: list[CVAEActorHeadConfig] = field(default_factory=list)
@@ -336,6 +340,10 @@ def _validate_cvae(config):
     finite_float(
         config["alpha_learning_rate"], "agent.alpha_learning_rate", strict=False
     )
+    if config["max_alpha"] is not None:
+        finite_float(config["max_alpha"], "agent.max_alpha")
+        if config["initial_alpha"] > config["max_alpha"]:
+            raise ValueError("agent.initial_alpha must not exceed agent.max_alpha")
     for key in ("kl_weight", "policy_weight_decay"):
         finite_float(config[key], f"agent.{key}", strict=False)
     for key in ("critic_goal_noise", "policy_goal_noise", "goal_noise_spread"):
@@ -382,17 +390,22 @@ def _validate_cvae(config):
     if extra and config["policy_ema"]:
         raise ValueError("agent.extra_actors cannot be combined with agent.policy_ema")
     seen_heads = set()
-    head_keys = {"name", "initial_alpha", "alpha_learning_rate", "target_kl"}
+    required_head_keys = {"name", "initial_alpha", "alpha_learning_rate", "target_kl"}
+    allowed_head_keys = required_head_keys | {"output_space", "max_alpha"}
+    reserved_heads = {"actor", "prior", "prior_latent", "prior_action"}
     for i, spec in enumerate(extra):
-        if not isinstance(spec, dict) or set(spec) != head_keys:
+        if (
+            not isinstance(spec, dict)
+            or not required_head_keys <= set(spec) <= allowed_head_keys
+        ):
             raise ValueError(
-                f"agent.extra_actors[{i}] must specify exactly {sorted(head_keys)}"
+                f"agent.extra_actors[{i}] must specify {sorted(required_head_keys)} and optional {sorted(allowed_head_keys - required_head_keys)}"
             )
         head_name = spec["name"]
         if (
             not isinstance(head_name, str)
             or not HEAD_NAME_RE.match(head_name)
-            or head_name in ("actor", "prior")
+            or head_name in reserved_heads
             or head_name in seen_heads
         ):
             raise ValueError(
@@ -406,6 +419,24 @@ def _validate_cvae(config):
             f"agent.extra_actors[{i}].alpha_learning_rate",
             strict=False,
         )
+        head_space = spec.get("output_space")
+        if head_space is not None and head_space not in ("latent", "action"):
+            raise ValueError(
+                f"agent.extra_actors[{i}].output_space must be null, latent, or action"
+            )
+        head_max_alpha = spec.get("max_alpha")
+        if head_max_alpha is not None:
+            finite_float(head_max_alpha, f"agent.extra_actors[{i}].max_alpha")
+        effective_max_alpha = (
+            config["max_alpha"] if head_max_alpha is None else head_max_alpha
+        )
+        if (
+            effective_max_alpha is not None
+            and spec["initial_alpha"] > effective_max_alpha
+        ):
+            raise ValueError(
+                f"agent.extra_actors[{i}].initial_alpha must not exceed effective max_alpha"
+            )
     _validate_inputs(config["policy_inputs"], "policy_inputs")
 
 
@@ -469,7 +500,12 @@ LEGACY_CVAE_DEFAULTS = {
     "shift_objects": [],
     "shift_range": [0.4, 1.0],
     "shift_mode": "negative",
+    "max_alpha": None,
     "extra_actors": [],
+}
+LEGACY_CVAE_HEAD_DEFAULTS = {
+    "output_space": None,
+    "max_alpha": None,
 }
 LEGACY_DATA_DEFAULTS = {
     "far_fraction": 0.0,
@@ -493,6 +529,10 @@ def upgrade_saved_config(config):
         agent = {**LEGACY_AGENT_DEFAULTS, **agent}
     else:
         agent = {**LEGACY_CVAE_DEFAULTS, **agent}
+        agent["extra_actors"] = [
+            {**LEGACY_CVAE_HEAD_DEFAULTS, **spec}
+            for spec in agent["extra_actors"]
+        ]
     evaluation = {**LEGACY_EVALUATION_DEFAULTS, **config["evaluation"]}
     data = {**LEGACY_DATA_DEFAULTS, **config["data"]}
     train = {
@@ -604,12 +644,17 @@ def validate_config(config):
     if config["evaluation"]["execution_length"] > config["agent"]["chunk_length"]:
         raise ValueError("execution_length must not exceed chunk_length")
     evaluation = config["evaluation"]
-    if evaluation["policy"] not in ("actor", "prior") or evaluation["latent"] not in (
+    if evaluation["policy"] not in (
+        "actor",
+        "prior",
+        "prior_latent",
+        "prior_action",
+    ) or evaluation["latent"] not in (
         "mean",
         "sample",
     ):
         raise ValueError(
-            "evaluation.policy must be actor|prior and evaluation.latent mean|sample"
+            "evaluation.policy must be actor|prior|prior_latent|prior_action and evaluation.latent mean|sample"
         )
     if config["agent"]["method"] == "craft" and (
         evaluation["policy"],

@@ -117,8 +117,21 @@ class GaussianRepresentation(Representation):
 class GaussianPolicy(nnx.Module):
     """(s, g[, condition]) -> diagonal Gaussian over latent or pre-tanh action chunks."""
 
-    def __init__(self, observation_dim, condition_dim, action_dim, config, *, rngs):
-        self.output_space = config["actor_output"]
+    def __init__(
+        self,
+        observation_dim,
+        condition_dim,
+        action_dim,
+        config,
+        *,
+        rngs,
+        output_space=None,
+    ):
+        self.output_space = (
+            config["actor_output"] if output_space is None else output_space
+        )
+        if self.output_space not in ("latent", "action"):
+            raise ValueError("GaussianPolicy output_space must be latent or action")
         dim = action_dim if self.output_space == "action" else config["latent_dim"]
         self.shape = (config["chunk_length"], dim)
         self.goal_start = config["goal_start"]

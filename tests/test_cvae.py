@@ -22,6 +22,7 @@ from craft.agents.cvae import (
     corrupt_goals,
     mean_kl,
     noisy_goals,
+    roundtrip_metrics,
     shift_object,
 )
 from craft.config import load_config
@@ -54,6 +55,8 @@ VALIDATION_METRICS = {
         "critic/action_to_state_effect",
         "decoder/rec",
         "decoder/rec_to_shuffled",
+        "data/rt_score_gap",
+        "data/rt_mse",
         "latent/kl",
         "latent/active_fraction",
         "latent/mu_rms",
@@ -62,9 +65,13 @@ VALIDATION_METRICS = {
         "prior/score_gain",
         "prior/action_mse_rel",
         "prior/goal_sensitivity",
+        "prior/rt_score_gap",
+        "prior/rt_mse",
         "actor/score_gain",
         "actor/action_mse_rel",
         "actor/goal_sensitivity",
+        "actor/rt_score_gap",
+        "actor/rt_mse",
         "actor/cycle_mse_rel",
         "actor/sample_score_drop",
         "actor/std_ratio",
@@ -968,6 +975,388 @@ class CVAEAgentTests(unittest.TestCase):
             other.update(self.b)
             self.assertTrue(equal(pure_state(self.a), pure_state(other)))
 
+    def test_dual_space_prior_init_gradient_isolation_and_inference(self):
+        # Single-space latent agent must not allocate an action_prior.
+        self.assertFalse(hasattr(self.a, "action_prior"))
+        self.assertFalse(hasattr(self.a, "latent_prior"))
+        with self.assertRaises(ValueError):
+            self.a.policy("prior_action")
+        s, goals = self.b["observations"], self.b["actor_goals"]
+        np.testing.assert_array_equal(
+            self.a.policy("prior_latent")(s, goals),
+            self.a.policy("prior")(s, goals),
+        )
+
+        dual_cfg = {
+            **self.c,
+            "actor_output": "latent",
+            "actor_init": "prior",
+            "initial_alpha": 1.0,
+            "alpha_learning_rate": 0.0003,
+            "target_kl": 0.5,
+            "extra_actors": [
+                {
+                    "name": "lat_fix",
+                    "initial_alpha": 0.3,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                    "output_space": "latent",
+                },
+                {
+                    "name": "act_fix",
+                    "initial_alpha": 0.3,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                    "output_space": "action",
+                },
+                {
+                    "name": "act_adapt",
+                    "initial_alpha": 1.0,
+                    "alpha_learning_rate": 0.0003,
+                    "target_kl": 0.2,
+                    "output_space": "action",
+                },
+            ],
+        }
+        standalone_lat = cvae_agent(self.c, seed=21)
+        dual = cvae_agent(dual_cfg, seed=21)
+        standalone_lat.actor_gradient_interval = 1
+        dual.actor_gradient_interval = 1
+        self.assertTrue(hasattr(dual, "action_prior"))
+        self.assertEqual(dual.prior.output_space, "latent")
+        self.assertEqual(dual.action_prior.output_space, "action")
+
+        # Stage=representation updates representation + both priors, never actors,
+        # and action_prior never perturbs representation or latent prior.
+        before_actors = {
+            k: pure_state(m)
+            for k, m in [
+                ("actor", dual.actor),
+                ("lat_fix", dual.extra_actors["lat_fix"]),
+                ("act_fix", dual.extra_actors["act_fix"]),
+                ("act_adapt", dual.extra_actors["act_adapt"]),
+            ]
+        }
+        before_act_prior = pure_state(dual.action_prior)
+        rep_m = dual.update(self.b, stage="representation")
+        standalone_lat.update(self.b, stage="representation")
+        self.assertTrue(bool(rep_m["numerics/finite"]))
+        self.assertIn("prior/kl_train", rep_m)
+        self.assertIn("prior/nll_train", rep_m)
+        self.assertFalse(equal(before_act_prior, pure_state(dual.action_prior)))
+        for name, mod in [
+            ("actor", dual.actor),
+            ("lat_fix", dual.extra_actors["lat_fix"]),
+            ("act_fix", dual.extra_actors["act_fix"]),
+            ("act_adapt", dual.extra_actors["act_adapt"]),
+        ]:
+            self.assertTrue(equal(before_actors[name], pure_state(mod)))
+        for attr in ("representation", "representation_optimizer", "prior", "prior_optimizer"):
+            for l_d, l_s in zip(
+                jax.tree.leaves(pure_state(getattr(dual, attr))),
+                jax.tree.leaves(pure_state(getattr(standalone_lat, attr))),
+                strict=True,
+            ):
+                np.testing.assert_allclose(l_d, l_s, rtol=1e-6, atol=1e-7)
+
+        # First actor update copies prior_latent -> latent heads and prior_action -> action heads,
+        # while keeping representation and both priors strictly frozen in stage=actor.
+        before_rep = pure_state(dual.representation)
+        before_lat_prior = pure_state(dual.prior)
+        before_act_prior = pure_state(dual.action_prior)
+        act_fix_alpha_before = pure_state(dual.extra_alphas["act_fix"])
+        act_fix_alpha_opt_before = pure_state(dual.extra_alpha_optimizers["act_fix"])
+        act_m = dual.update(self.b, stage="actor")
+        standalone_lat.update(self.b, stage="actor")
+        self.assertTrue(bool(act_m["numerics/finite"]))
+        self.assertAlmostEqual(float(act_m["actor/kl_train"]), 0.0, places=5)
+        self.assertAlmostEqual(float(act_m["heads/lat_fix/actor/kl_train"]), 0.0, places=5)
+        self.assertAlmostEqual(float(act_m["heads/act_fix/actor/kl_train"]), 0.0, places=5)
+        self.assertAlmostEqual(float(act_m["heads/act_adapt/actor/kl_train"]), 0.0, places=5)
+        self.assertTrue(equal(before_rep, pure_state(dual.representation)))
+        self.assertTrue(equal(before_lat_prior, pure_state(dual.prior)))
+        self.assertTrue(equal(before_act_prior, pure_state(dual.action_prior)))
+
+        # Joint steps keep core representation, latent prior, and primary latent actor
+        # identical to the standalone latent run, while action fixed alpha stays locked.
+        source = seeded_source(seed=29)[0]
+        for _ in range(2):
+            batch = source.sample(4)
+            jm = dual.update(batch, stage="joint")
+            standalone_lat.update(batch, stage="joint")
+            self.assertTrue(bool(jm["numerics/finite"]))
+            np.testing.assert_allclose(
+                float(jm["heads/act_fix/actor/alpha_train"]), 0.3, rtol=1e-7
+            )
+            diag = jm["actor_diagnostics"]
+            self.assertIn("heads/lat_fix/actor/target_to_prior_kl_train", diag)
+            self.assertNotIn("heads/act_fix/actor/target_to_prior_kl_train", diag)
+            self.assertNotIn("heads/act_adapt/actor/target_to_prior_kl_train", diag)
+        self.assertTrue(equal(act_fix_alpha_before, pure_state(dual.extra_alphas["act_fix"])))
+        self.assertTrue(
+            equal(act_fix_alpha_opt_before, pure_state(dual.extra_alpha_optimizers["act_fix"]))
+        )
+        for attr in (
+            "representation",
+            "representation_optimizer",
+            "prior",
+            "prior_optimizer",
+            "actor",
+            "actor_optimizer",
+            "alpha",
+            "alpha_optimizer",
+        ):
+            for l_d, l_s in zip(
+                jax.tree.leaves(pure_state(getattr(dual, attr))),
+                jax.tree.leaves(pure_state(getattr(standalone_lat, attr))),
+                strict=True,
+            ):
+                np.testing.assert_allclose(l_d, l_s, rtol=1e-5, atol=1e-6)
+
+        # Verify gQ + alpha * gKL matches the exact objective gradient on an action head.
+        act_head = dual.extra_actors["act_fix"]
+        act_alpha = dual.extra_alphas["act_fix"]()
+        act_prior_dist = jax.lax.stop_gradient(dual.action_prior(s, goals))
+        key = jax.random.key(42)
+        gq, gbc, kl = actor_term_gradients(
+            lambda actor: dual.actor_terms(actor, s, goals, None, act_prior_dist, key, goals)[0],
+            lambda actor: mean_kl(actor(s, goals, None), act_prior_dist).mean(),
+            act_head,
+        )
+        total = nnx.grad(
+            lambda actor: dual.actor_terms(actor, s, goals, None, act_prior_dist, key, goals)[0]
+            + act_alpha * mean_kl(actor(s, goals, None), act_prior_dist).mean()
+        )(act_head)
+        self.assertGreater(float(kl), 0.0)
+        for q_leaf, bc_leaf, ref_leaf in zip(
+            jax.tree.leaves(gq), jax.tree.leaves(gbc), jax.tree.leaves(total), strict=True
+        ):
+            np.testing.assert_allclose(
+                q_leaf + act_alpha * bc_leaf, ref_leaf, rtol=1e-5, atol=2e-7
+            )
+
+        # Inference across both priors and both spaces, including candidate selection.
+        def score(actions):
+            rep = dual.representation
+            return rep.score(s, rep.latent(s, actions), goals)
+
+        for src in ("prior_latent", "prior_action", "head:lat_fix", "head:act_fix"):
+            mean_act = dual.policy(src, "mean", 1)(s, goals)
+            self.assertEqual(mean_act.shape, (4, 5, 2))
+            best = dual.policy(src, "mean", 3)(s, goals, key)
+            self.assertTrue((score(best) >= score(mean_act) - 1e-5).all())
+            sampled = dual.policy(src, "sample", 3)(s, goals, key)
+            self.assertEqual(sampled.shape, (4, 5, 2))
+            if "act" in src:
+                self.assertTrue((jnp.abs(mean_act) <= 1.0).all())
+                self.assertTrue((jnp.abs(sampled) <= 1.0).all())
+
+        # Checkpoint round-trip continuation preserves dual-space state identically.
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "dual_cp"
+            save_checkpoint(path, agent=dual, run_state={})
+            restored = cvae_agent(dual_cfg, seed=99)
+            restore_checkpoint(path, agent=restored)
+            next_batch = source.sample(4)
+            dual.update(next_batch, stage="joint")
+            restored.update(next_batch, stage="joint")
+            self.assertTrue(equal(pure_state(dual), pure_state(restored)))
+
+    def test_max_alpha_clamps_dual_update_and_defaults_unbounded(self):
+        base_cfg = {
+            **self.c,
+            "initial_alpha": 1.0,
+            "alpha_learning_rate": 0.5,
+            "target_kl": 1e-6,
+            "extra_actors": [
+                {
+                    "name": "act_cap",
+                    "initial_alpha": 1.0,
+                    "alpha_learning_rate": 0.5,
+                    "target_kl": 1e-6,
+                    "output_space": "action",
+                    "max_alpha": 1.15,
+                },
+                {
+                    "name": "act_free",
+                    "initial_alpha": 1.0,
+                    "alpha_learning_rate": 0.5,
+                    "target_kl": 1e-6,
+                    "output_space": "action",
+                },
+            ],
+        }
+        capped_primary_cfg = {**base_cfg, "max_alpha": 1.2}
+        unbounded = cvae_agent(base_cfg, seed=31)
+        capped = cvae_agent(capped_primary_cfg, seed=31)
+
+        # Run a few steps so KL > target_kl pushes dual alpha upward.
+        out_unbounded = out_capped = None
+        for _ in range(4):
+            out_unbounded = unbounded.update(self.b, stage="joint")
+            out_capped = capped.update(self.b, stage="joint")
+        self.assertTrue(bool(out_unbounded["numerics/finite"]))
+        self.assertTrue(bool(out_capped["numerics/finite"]))
+        self.assertNotIn("actor/alpha_clamped_train", out_unbounded)
+        self.assertNotIn("heads/act_free/actor/alpha_clamped_train", out_unbounded)
+        self.assertGreater(float(unbounded.alpha()), 1.2)
+        self.assertGreater(float(unbounded.extra_alphas["act_free"]()), 1.2)
+        np.testing.assert_allclose(float(capped.alpha()), 1.2, rtol=1e-6)
+        self.assertEqual(float(out_capped["actor/alpha_clamped_train"]), 1.0)
+        np.testing.assert_allclose(
+            float(unbounded.extra_alphas["act_cap"]()), 1.15, rtol=1e-6
+        )
+        self.assertEqual(
+            float(out_unbounded["heads/act_cap/actor/alpha_clamped_train"]), 1.0
+        )
+        # Inherited max_alpha from agent.max_alpha clamps act_free in capped agent.
+        np.testing.assert_allclose(
+            float(capped.extra_alphas["act_free"]()), 1.2, rtol=1e-6
+        )
+        self.assertEqual(
+            float(out_capped["heads/act_free/actor/alpha_clamped_train"]), 1.0
+        )
+
+    def test_dual_space_action_head_overflow_isolated_from_core_and_other_heads(self):
+        cfg = {
+            **self.c,
+            "extra_actors": [
+                {
+                    "name": "lat_ok",
+                    "initial_alpha": 0.3,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                    "output_space": "latent",
+                },
+                {
+                    "name": "act_bad",
+                    "initial_alpha": 1.0,
+                    "alpha_learning_rate": 0.0003,
+                    "target_kl": 0.1,
+                    "output_space": "action",
+                },
+                {
+                    "name": "act_ok",
+                    "initial_alpha": 0.3,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                    "output_space": "action",
+                },
+            ],
+        }
+        reference = cvae_agent(cfg, seed=37)
+        corrupted = cvae_agent(cfg, seed=37)
+        reference.update(self.b, stage="joint")
+        corrupted.update(self.b, stage="joint")
+        corrupted.extra_alphas["act_bad"].value[...] = jnp.array(jnp.inf, jnp.float32)
+        bad_actor_before = pure_state(corrupted.extra_actors["act_bad"])
+        bad_opt_before = pure_state(corrupted.extra_actor_optimizers["act_bad"])
+
+        ref_out = reference.update(self.b, stage="joint")
+        cor_out = corrupted.update(self.b, stage="joint")
+        self.assertTrue(bool(ref_out["numerics/finite"]))
+        self.assertTrue(bool(cor_out["numerics/finite"]))
+        self.assertEqual(float(cor_out["heads/act_bad/numerics/finite_train"]), 0.0)
+        self.assertEqual(
+            float(cor_out["heads/act_bad/numerics/rejected_steps_train"]), 1.0
+        )
+        self.assertEqual(float(cor_out["heads/act_ok/numerics/finite_train"]), 1.0)
+        self.assertEqual(float(cor_out["heads/lat_ok/numerics/finite_train"]), 1.0)
+        self.assertTrue(
+            equal(bad_actor_before, pure_state(corrupted.extra_actors["act_bad"]))
+        )
+        self.assertTrue(
+            equal(
+                bad_opt_before,
+                pure_state(corrupted.extra_actor_optimizers["act_bad"]),
+            )
+        )
+        for lhs, rhs in (
+            (corrupted.representation, reference.representation),
+            (corrupted.prior, reference.prior),
+            (corrupted.action_prior, reference.action_prior),
+            (corrupted.actor, reference.actor),
+            (corrupted.extra_actors["lat_ok"], reference.extra_actors["lat_ok"]),
+            (corrupted.extra_actors["act_ok"], reference.extra_actors["act_ok"]),
+        ):
+            self.assertTrue(equal(pure_state(lhs), pure_state(rhs)))
+
+    def test_roundtrip_metrics_match_definition_across_data_priors_and_heads(self):
+        cfg = {
+            **self.c,
+            "extra_actors": [
+                {
+                    "name": "lat_fix",
+                    "initial_alpha": 0.3,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                    "output_space": "latent",
+                },
+                {
+                    "name": "act_fix",
+                    "initial_alpha": 0.3,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                    "output_space": "action",
+                },
+            ],
+        }
+        agent = cvae_agent(cfg, seed=41)
+        agent.actor_gradient_interval = 1
+        agent.update(self.b, stage="joint")
+        agent.update(self.b, stage="joint")
+        val = agent.validation_metrics(self.b, jax.random.key(0), {})
+        self.assertTrue(all(np.isfinite(float(v)) for v in val.values()), val)
+        for prefix in (
+            "data",
+            "prior",
+            "prior_latent",
+            "prior_action",
+            "actor",
+            "heads/lat_fix/actor",
+            "heads/act_fix/actor",
+        ):
+            self.assertIn(f"{prefix}/rt_score_gap_val", val)
+            self.assertIn(f"{prefix}/rt_mse_val", val)
+        self.assertIn("prior/kl_val", val)
+        self.assertIn("prior/nll_val", val)
+        self.assertIn("heads/lat_fix/actor/cycle_mse_rel_val", val)
+        self.assertNotIn("heads/act_fix/actor/cycle_mse_rel_val", val)
+        self.assertIn("heads/lat_fix/actor/target_to_prior_kl_val", val)
+        self.assertNotIn("heads/act_fix/actor/target_to_prior_kl_val", val)
+
+        # Verify exact numerical identity against roundtrip_metrics formula.
+        s, a, goals = (
+            self.b["observations"],
+            self.b["action_chunks"],
+            self.b["actor_goals"],
+        )
+        rep = agent.representation
+        action_variance = a.reshape(-1, a.shape[-1]).var(0).mean() + 1e-8
+        expected_data = roundtrip_metrics(rep, s, a, goals, action_variance)
+        np.testing.assert_allclose(
+            val["data/rt_score_gap_val"], expected_data["rt_score_gap"], rtol=1e-6, atol=1e-7
+        )
+        np.testing.assert_allclose(
+            val["data/rt_mse_val"], val["decoder/rec_val"] / action_variance, rtol=1e-6, atol=1e-7
+        )
+        cond = agent.condition(s, goals)
+        act_head = agent.extra_actors["act_fix"]
+        act_actions = act_head.execute(rep, s, act_head(s, goals, cond)[0])
+        expected_act = roundtrip_metrics(rep, s, act_actions, goals, action_variance)
+        np.testing.assert_allclose(
+            val["heads/act_fix/actor/rt_score_gap_val"],
+            expected_act["rt_score_gap"],
+            rtol=1e-6,
+            atol=1e-7,
+        )
+        np.testing.assert_allclose(
+            val["heads/act_fix/actor/rt_mse_val"],
+            expected_act["rt_mse"],
+            rtol=1e-6,
+            atol=1e-7,
+        )
+
 
 class CVAEConfigTests(unittest.TestCase):
     def test_cvae_action_configs_validate(self):
@@ -979,6 +1368,7 @@ class CVAEConfigTests(unittest.TestCase):
     def test_legacy_cvae_restore_defaults_to_latent(self):
         saved = load_config(SMOKE)
         del saved["agent"]["actor_output"]
+        del saved["agent"]["max_alpha"]
         metadata = {"config": saved, "step": 0}
         check_restore(load_config(SMOKE), metadata, evaluate=False)
         with self.assertRaisesRegex(ValueError, "mismatch"):
@@ -987,11 +1377,27 @@ class CVAEConfigTests(unittest.TestCase):
                 metadata,
                 evaluate=True,
             )
+        # Legacy multi-head config without output_space / max_alpha upgrades cleanly.
+        legacy_multi = load_config(
+            SMOKE,
+            [
+                "agent.extra_actors=[{name: fixed_1x, initial_alpha: 0.5, alpha_learning_rate: 0.0, target_kl: 0.5}]"
+            ],
+        )
+        stripped = json.loads(json.dumps(legacy_multi))
+        del stripped["agent"]["actor_output"]
+        del stripped["agent"]["max_alpha"]
+        del stripped["agent"]["extra_actors"][0]["output_space"]
+        del stripped["agent"]["extra_actors"][0]["max_alpha"]
+        check_restore(legacy_multi, {"config": stripped, "step": 0}, evaluate=False)
 
     def test_invalid_cvae_configs_fail(self):
         for override in (
             "agent.bc_weight=1.0",
             "agent.actor_output=invalid",
+            "agent.max_alpha=0",
+            "agent.max_alpha=-1",
+            "agent.max_alpha=0.5",
             "agent.latent_noise=0.2",
             "agent.actor_init=decoder",
             "agent.target_kl=0",
@@ -1019,10 +1425,14 @@ class CVAEConfigTests(unittest.TestCase):
             "agent.alpha_learning_rate=-0.001",
             "agent.extra_actors=[{name: actor, initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5}]",
             "agent.extra_actors=[{name: prior, initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5}]",
+            "agent.extra_actors=[{name: prior_latent, initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5}]",
+            "agent.extra_actors=[{name: prior_action, initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5}]",
             "agent.extra_actors=[{name: 'bad/name', initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5}]",
             "agent.extra_actors=[{name: dup, initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5},{name: dup, initial_alpha: 0.5, alpha_learning_rate: 0.0, target_kl: 0.5}]",
             "agent.extra_actors=[{name: neg, initial_alpha: 1.0, alpha_learning_rate: -1.0, target_kl: 0.5}]",
             "agent.extra_actors=[{name: zero_a, initial_alpha: 0.0, alpha_learning_rate: 0.0, target_kl: 0.5}]",
+            "agent.extra_actors=[{name: bad_sp, initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5, output_space: decoder}]",
+            "agent.extra_actors=[{name: bad_cap, initial_alpha: 1.0, alpha_learning_rate: 0.0, target_kl: 0.5, max_alpha: 0.5}]",
         ):
             with (
                 self.subTest(override=override),

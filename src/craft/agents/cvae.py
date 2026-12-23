@@ -92,6 +92,19 @@ def _guided_score(rep, policy, states, z, goals):
     return rep.score(states, rep.latent(states, policy.execute(rep, states, z)), goals)
 
 
+def roundtrip_metrics(rep, states, actions, goals, action_variance):
+    """Score drop and relative action MSE after one E -> D round-trip."""
+    encoded = rep.latent(states, actions)
+    reconstructed = rep.decode(states, encoded)
+    reencoded = rep.latent(states, reconstructed)
+    score_direct = rep.score(states, encoded, goals)
+    score_roundtrip = rep.score(states, reencoded, goals)
+    return {
+        "rt_score_gap": (score_direct - score_roundtrip).mean(),
+        "rt_mse": reconstruction_mse(actions, reconstructed) / action_variance,
+    }
+
+
 def _actor_term_gradients_pure(q_fn, kl_fn, graphdef, params, rest):
     """Differentiate guidance and KL terms wrt pure NNX param state."""
     gq = jax.grad(lambda p: q_fn(nnx.merge(graphdef, p, rest)))(params)
@@ -265,31 +278,83 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 raise ValueError("agent.shift_objects exceeds the observation")
         # Batches are i.i.d., so a prefix is an unbiased subsample; None: all.
         self.decoder_batch_size = config["decoder_batch_size"]
+        self.actor_output = config["actor_output"]
         self.target_kl = config["target_kl"]
         self.alpha_learning_rate = float(config["alpha_learning_rate"])
+        self.max_alpha = (
+            None if config["max_alpha"] is None else float(config["max_alpha"])
+        )
         self.actor_gradient_interval = 0
-        # Hashable static tuple of (name, initial_alpha, alpha_lr, target_kl).
+        # Hashable static tuple of
+        # (name, initial_alpha, alpha_lr, target_kl, output_space, max_alpha).
         self.extra_actor_specs = tuple(
             (
                 spec["name"],
                 float(spec["initial_alpha"]),
                 float(spec["alpha_learning_rate"]),
                 float(spec["target_kl"]),
+                self.actor_output
+                if spec.get("output_space") is None
+                else spec["output_space"],
+                self.max_alpha
+                if spec.get("max_alpha") is None
+                else float(spec["max_alpha"]),
             )
             for spec in config["extra_actors"]
         )
         self.extra_actor_names = tuple(spec[0] for spec in self.extra_actor_specs)
-        if self.extra_actor_names:
-            # Clone `self.actor` so extra heads consume no extra init RNG and
-            # start identically to independent single-head runs under both
-            # actor_init=prior (copied before step 1) and actor_init=random.
-            self.extra_actors = nnx.Dict(
-                {name: nnx.clone(self.actor) for name in self.extra_actor_names}
+        spaces = {self.actor_output, *(spec[4] for spec in self.extra_actor_specs)}
+        self.has_dual_prior = len(spaces) > 1
+        self.secondary_prior_attr = None
+        if self.has_dual_prior:
+            secondary_space = "action" if self.actor_output == "latent" else "latent"
+            self.secondary_prior_attr = (
+                "action_prior" if secondary_space == "action" else "latent_prior"
             )
+            secondary_prior = GaussianPolicy(
+                observation_dim,
+                width,
+                action_dim,
+                config,
+                rngs=rngs,
+                output_space=secondary_space,
+            )
+            setattr(self, self.secondary_prior_attr, secondary_prior)
+            setattr(
+                self,
+                f"{self.secondary_prior_attr}_optimizer",
+                optimizer(
+                    secondary_prior,
+                    config["prior_learning_rate"],
+                    config["policy_weight_decay"],
+                    clip,
+                ),
+            )
+        if self.extra_actor_names:
+            # Clone `self.actor` for matching-space heads (zero extra init RNG).
+            # Opposite-space heads share one template so all heads in that space
+            # start identically under both actor_init=prior and actor_init=random.
+            alt_template = None
+            extra_actors = {}
+            for name, _, _, _, head_space, _ in self.extra_actor_specs:
+                if head_space == self.actor.output_space:
+                    extra_actors[name] = nnx.clone(self.actor)
+                else:
+                    if alt_template is None:
+                        alt_template = GaussianPolicy(
+                            observation_dim,
+                            width,
+                            action_dim,
+                            config,
+                            rngs=rngs,
+                            output_space=head_space,
+                        )
+                    extra_actors[name] = nnx.clone(alt_template)
+            self.extra_actors = nnx.Dict(extra_actors)
             self.extra_alphas = nnx.Dict(
                 {
                     name: LogAlpha(init_alpha)
-                    for name, init_alpha, _, _ in self.extra_actor_specs
+                    for name, init_alpha, _, _, _, _ in self.extra_actor_specs
                 }
             )
             self.extra_actor_optimizers = nnx.Dict(
@@ -306,7 +371,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             self.extra_alpha_optimizers = nnx.Dict(
                 {
                     name: optimizer(self.extra_alphas[name], alpha_lr, 0.0, clip)
-                    for name, _, alpha_lr, _ in self.extra_actor_specs
+                    for name, _, alpha_lr, _, _, _ in self.extra_actor_specs
                 }
             )
             self.extra_rejected_steps = nnx.Dict(
@@ -414,10 +479,22 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         )
         return loss, (terms, q)
 
+    def _prior_for_space(self, space):
+        if self.prior.output_space == space:
+            return self.prior
+        if self.secondary_prior_attr is not None:
+            sec = getattr(self, self.secondary_prior_attr)
+            if sec.output_space == space:
+                return sec
+        raise ValueError(f"Agent has no {space!r} prior")
+
+    def prior_loss_for(self, module, actions, posterior, distribution):
+        if module.output_space == "action":
+            return action_nll(actions, distribution)
+        return mean_kl(posterior, distribution).mean()
+
     def prior_loss(self, actions, posterior, prior):
-        if self.prior.output_space == "action":
-            return action_nll(actions, prior)
-        return mean_kl(posterior, prior).mean()
+        return self.prior_loss_for(self.prior, actions, posterior, prior)
 
     def guided_score(self, states, z, goals, policy=None):
         """Critic score of the chunk z executes, re-encoded under the true state."""
@@ -460,7 +537,14 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             )
         condition = self.condition(s, seen)
         prior = sg(self.prior(s, seen, condition))
+        priors_by_space = {self.prior.output_space: prior}
+        if self.secondary_prior_attr is not None:
+            sec_prior = getattr(self, self.secondary_prior_attr)
+            priors_by_space[sec_prior.output_space] = sg(
+                sec_prior(s, seen, condition)
+            )
         metrics, grads = {}, {}
+        latent_prior_kl = None
         if stage != "actor":
             key = self.rngs.updates()
             (_, (terms, q)), grads["representation"] = nnx.value_and_grad(
@@ -469,8 +553,10 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             )(rep)
             q = sg(q)
             prior_loss, grads["prior"] = nnx.value_and_grad(
-                lambda m: self.prior_loss(a, q, m(s, seen, condition))
+                lambda m: self.prior_loss_for(m, a, q, m(s, seen, condition))
             )(self.prior)
+            if self.prior.output_space == "latent":
+                latent_prior_kl = prior_loss
             metrics.update(
                 {
                     "critic/loss_train": terms["crl"],
@@ -483,6 +569,20 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                     "balance/grad_norm_prior_train": optax.tree.norm(grads["prior"]),
                 }
             )
+            if self.secondary_prior_attr is not None:
+                sec_prior = getattr(self, self.secondary_prior_attr)
+                sec_loss, grads[self.secondary_prior_attr] = nnx.value_and_grad(
+                    lambda m: self.prior_loss_for(m, a, q, m(s, seen, condition))
+                )(sec_prior)
+                sec_metric = (
+                    "prior/nll" if sec_prior.output_space == "action" else "prior/kl"
+                )
+                if sec_prior.output_space == "latent":
+                    latent_prior_kl = sec_loss
+                metrics[f"{sec_metric}_train"] = sec_loss
+                metrics[f"balance/grad_norm_{self.secondary_prior_attr}_train"] = (
+                    optax.tree.norm(grads[self.secondary_prior_attr])
+                )
             if "consistency" in terms:
                 metrics["critic/goal_consistency_train"] = terms["consistency"]
             if "shift" in terms:
@@ -496,23 +596,28 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             key = self.rngs.updates()
             alpha = self.alpha()
             n = self.decoder_batch_size
-            states, targets, inputs, features, reference = jax.tree.map(
+            states, targets, inputs, features = jax.tree.map(
                 lambda x: x[:n],
-                (s, batch.get("guidance_goals", goals), seen, condition, prior),
+                (s, batch.get("guidance_goals", goals), seen, condition),
             )
+            references = {
+                space: jax.tree.map(lambda x: x[:n], dist)
+                for space, dist in priors_by_space.items()
+            }
             # The joint stage already encoded the data chunk with these weights.
             data_latent = rep.latent(states, a[:n]) if stage == "actor" else q[0][:n]
             data_score = rep.score(states, data_latent, targets)
-            step_prior_kl = (
-                None
-                if stage == "actor" or self.prior.output_space != "latent"
-                else prior_loss
-            )
+            step_prior_kl_by_space = {
+                "latent": None if stage == "actor" else latent_prior_kl,
+                "action": None,
+            }
 
             def head_value_and_grad(actor_module, head_alpha):
+                ref = references[actor_module.output_space]
+
                 def objective(actor):
                     q_loss, kl, score = self.actor_terms(
-                        actor, states, targets, features, reference, key, inputs
+                        actor, states, targets, features, ref, key, inputs
                     )
                     return q_loss + sg(head_alpha) * kl.mean(), (
                         q_loss,
@@ -540,9 +645,16 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             )
 
             # Evaluate all auxiliary heads against the same pre-update representation,
-            # prior, batch and sampled reparameterization key.
+            # matching-space prior, batch and sampled reparameterization key.
             extra_kl_info = {}
-            for name, _, h_alpha_lr, h_target_kl in self.extra_actor_specs:
+            for (
+                name,
+                _,
+                h_alpha_lr,
+                h_target_kl,
+                h_space,
+                h_max_alpha,
+            ) in self.extra_actor_specs:
                 h_actor = self.extra_actors[name]
                 h_alpha_mod = self.extra_alphas[name]
                 h_alpha = h_alpha_mod()
@@ -571,8 +683,10 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 extra_metrics[f"heads/{name}/numerics/finite_train"] = h_finite.astype(
                     jnp.float32
                 )
-                extra_kl_info[name] = (h_kl, h_alpha, h_target_kl, h_finite)
-                extra_updates.append((name, h_actor_grad, h_alpha_grad, h_finite))
+                extra_kl_info[name] = (h_kl, h_alpha, h_target_kl, h_space, h_finite)
+                extra_updates.append(
+                    (name, h_actor_grad, h_alpha_grad, h_max_alpha, h_finite)
+                )
 
             if self.actor_gradient_interval:
                 # Split before jax.lax.cond so gradients trace cleanly inside the
@@ -586,6 +700,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                     for name in self.extra_actor_names
                 ]
                 extra_graphs = tuple(split[0] for split in extra_splits)
+                extra_spaces = tuple(spec[4] for spec in self.extra_actor_specs)
                 extra_inputs = tuple(
                     (split[1], split[2], extra_kl_info[name][1])
                     for name, split in zip(
@@ -596,7 +711,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 def measure(a_params, a_rest, r_state, aux_inputs):
                     rep_local = nnx.merge(rep_graph, r_state)
 
-                    def measure_one(graph, params, rest, head_alpha):
+                    def measure_one(graph, params, rest, head_alpha, head_ref):
                         def q_only(actor):
                             pi = actor(states, inputs, features)
                             sc = _guided_score(
@@ -606,7 +721,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
 
                         def kl_only(actor):
                             return mean_kl(
-                                actor(states, inputs, features), reference
+                                actor(states, inputs, features), head_ref
                             ).mean()
 
                         gq, gbc, _ = _actor_term_gradients_pure(
@@ -614,10 +729,18 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                         )
                         return actor_gradient_metrics(gq, gbc, head_alpha)
 
-                    primary_diag = measure_one(actor_graph, a_params, a_rest, alpha)
+                    primary_diag = measure_one(
+                        actor_graph,
+                        a_params,
+                        a_rest,
+                        alpha,
+                        references[self.actor.output_space],
+                    )
                     aux_diags = tuple(
-                        measure_one(g, p, r, a)
-                        for g, (p, r, a) in zip(extra_graphs, aux_inputs, strict=True)
+                        measure_one(g, p, r, a, references[sp])
+                        for g, sp, (p, r, a) in zip(
+                            extra_graphs, extra_spaces, aux_inputs, strict=True
+                        )
                     )
                     return primary_diag, aux_diags
 
@@ -637,18 +760,24 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 )
                 diagnostics.update(
                     kl_tracking_metrics(
-                        kl, alpha, self.target_kl, prior_kl=step_prior_kl
+                        kl,
+                        alpha,
+                        self.target_kl,
+                        prior_kl=step_prior_kl_by_space[self.actor.output_space],
                     )
                 )
                 metrics["actor_diagnostics"] = {
                     f"{k}_train": value for k, value in diagnostics.items()
                 }
                 for name, h_diag in zip(self.extra_actor_names, aux_diags, strict=True):
-                    h_kl, h_alpha, h_target_kl, _ = extra_kl_info[name]
+                    h_kl, h_alpha, h_target_kl, h_space, _ = extra_kl_info[name]
                     h_diag = dict(h_diag)
                     h_diag.update(
                         kl_tracking_metrics(
-                            h_kl, h_alpha, h_target_kl, prior_kl=step_prior_kl
+                            h_kl,
+                            h_alpha,
+                            h_target_kl,
+                            prior_kl=step_prior_kl_by_space[h_space],
                         )
                     )
                     for k, value in h_diag.items():
@@ -660,6 +789,16 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         finite = all_finite((grads, metrics, batch))
         for name, grad in grads.items():
             getattr(self, f"{name}_optimizer").update(getattr(self, name), grad)
+        if stage != "representation" and self.max_alpha is not None:
+            if "alpha" in grads:
+                log_cap = jnp.log(jnp.array(self.max_alpha, jnp.float32))
+                raw_val = self.alpha.value[...]
+                clamped = (raw_val > log_cap).astype(jnp.float32)
+                self.alpha.value[...] = jnp.minimum(raw_val, log_cap)
+            else:
+                clamped = jnp.float32(0.0)
+            metrics["actor/alpha_clamped_train"] = clamped
+
         def guarded_update(module, opt, grad, ok):
             old_mod = nnx.to_pure_dict(nnx.state(module))
             old_opt = nnx.to_pure_dict(nnx.state(opt))
@@ -681,7 +820,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 ),
             )
 
-        for name, h_actor_grad, h_alpha_grad, h_finite in extra_updates:
+        for name, h_actor_grad, h_alpha_grad, h_max_alpha, h_finite in extra_updates:
             guarded_update(
                 self.extra_actors[name],
                 self.extra_actor_optimizers[name],
@@ -695,6 +834,17 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                     h_alpha_grad,
                     h_finite,
                 )
+            if h_max_alpha is not None:
+                if h_alpha_grad is not None:
+                    log_cap = jnp.log(jnp.array(h_max_alpha, jnp.float32))
+                    raw_val = self.extra_alphas[name].value[...]
+                    h_clamped = (h_finite & (raw_val > log_cap)).astype(jnp.float32)
+                    self.extra_alphas[name].value[...] = jnp.where(
+                        h_finite, jnp.minimum(raw_val, log_cap), raw_val
+                    )
+                else:
+                    h_clamped = jnp.float32(0.0)
+                extra_metrics[f"heads/{name}/actor/alpha_clamped_train"] = h_clamped
             self.extra_rejected_steps[name][...] = self.extra_rejected_steps[name][
                 ...
             ] + (~h_finite).astype(jnp.int32)
@@ -725,12 +875,18 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             )
 
     def _initialize_actor(self, stage):
-        """Copy the prior into every actor head once, before its first update."""
+        """Copy the matching-space prior into every actor head once, before its first update."""
         if stage != "representation" and not bool(self.actor_initialized[...]):
-            prior_params = nnx.state(self.prior, nnx.Param)
-            nnx.update(self.actor, nnx.clone(prior_params))
+            prior_params = {
+                self.prior.output_space: nnx.state(self.prior, nnx.Param)
+            }
+            if self.secondary_prior_attr is not None:
+                sec = getattr(self, self.secondary_prior_attr)
+                prior_params[sec.output_space] = nnx.state(sec, nnx.Param)
+            nnx.update(self.actor, nnx.clone(prior_params[self.actor.output_space]))
             for name in self.extra_actor_names:
-                nnx.update(self.extra_actors[name], nnx.clone(prior_params))
+                head = self.extra_actors[name]
+                nnx.update(head, nnx.clone(prior_params[head.output_space]))
             self.actor_initialized[...] = jnp.array(True)
 
     def update(self, batch, *, stage="joint"):
@@ -753,23 +909,30 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 else {name: getattr(self, name) for name in EMA_MODULES}
             )
             return modules["representation"], modules[source]
+        if source in ("prior_latent", "prior_action"):
+            space = source.removeprefix("prior_")
+            prior_mod = self._prior_for_space(space)
+            if self.policy_ema and prior_mod is self.prior:
+                return self.ema["representation"], self.ema["prior"]
+            return self.representation, prior_mod
         if source.startswith("head:"):
             head = source.removeprefix("head:")
             if head in self.extra_actor_names:
                 return self.representation, self.extra_actors[head]
         raise ValueError(
-            "policy source must be actor|prior or head:<name> for a configured extra actor"
+            "policy source must be actor|prior|prior_latent|prior_action or head:<name> for a configured extra actor"
         )
 
     def policy(self, source="actor", latent="mean", candidates=1):
         """Snapshot of current weights as `(observations, goals, key) -> chunk`.
 
-        `source`: the guided actor, the BC prior, or `head:<name>` for an
-        auxiliary actor head. `latent`: the Gaussian mean (deterministic;
-        `key` unused) or a sample drawn with `key`. `candidates` > 1 adds
-        sampled candidates to the chosen one and executes the chunk with the
-        highest guidance score. Reads the averaged weights when `policy_ema`
-        is set. Create a new policy after further updates.
+        `source`: the guided actor, the BC prior (`prior`, `prior_latent`,
+        `prior_action`), or `head:<name>` for an auxiliary actor head.
+        `latent`: the Gaussian mean (deterministic; `key` unused) or a sample
+        drawn with `key`. `candidates` > 1 adds sampled candidates to the
+        chosen one and executes the chunk with the highest guidance score.
+        Reads the averaged weights when `policy_ema` is set. Create a new
+        policy after further updates.
         """
         if latent not in ("mean", "sample"):
             raise ValueError("policy latent must be mean|sample")
@@ -814,6 +977,16 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         rec_key, actor_key, sample_key = jax.random.split(key, 3)
         condition = self.condition(s, goals)
         prior = self.prior(s, goals, condition)
+        priors_by_space = {self.prior.output_space: prior}
+        sec_prior_mod = (
+            None
+            if self.secondary_prior_attr is None
+            else getattr(self, self.secondary_prior_attr)
+        )
+        sec_prior = None
+        if sec_prior_mod is not None:
+            sec_prior = sec_prior_mod(s, goals, condition)
+            priors_by_space[sec_prior_mod.output_space] = sec_prior
         pi = self.actor(s, goals, condition)
         q = rep.posterior(s, a)
         mu, es = q[0], rep.state_features(s)
@@ -830,6 +1003,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         latent_variance = mu.var(0)  # [H, Z] spread of mu_q across samples
         rec = reconstruction_mse(rep.decode(s, mu), a)
         data_score = rep.score(s, mu, goals)
+        data_rt = roundtrip_metrics(rep, s, a, goals, action_variance)
 
         def policy_metrics(module, distribution):
             mean = distribution[0]
@@ -838,6 +1012,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             swapped = module.execute(
                 rep, s, module(s, swapped_goals, self.condition(s, swapped_goals))[0]
             )
+            rt = roundtrip_metrics(rep, s, actions, goals, action_variance)
             return actions, {
                 "score_gain": (
                     self.guided_score(s, mean, goals, policy=module) - data_score
@@ -845,9 +1020,15 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 "action_mse_rel": reconstruction_mse(actions, a) / action_variance,
                 "goal_sensitivity": reconstruction_mse(actions, swapped)
                 / action_variance,
+                **rt,
             }
 
         _, prior_info = policy_metrics(self.prior, prior)
+        sec_prior_info = (
+            None
+            if sec_prior_mod is None
+            else policy_metrics(sec_prior_mod, sec_prior)[1]
+        )
         actor_actions, actor_info = policy_metrics(self.actor, pi)
         # Dimensions whose spread across samples exceeds the posterior noise:
         # they carry information about (s, A). Scale-free.
@@ -867,8 +1048,11 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         rec_grad = rep_grad("rec", self.reconstruction_weight)
         kl_grad = rep_grad("kl", self.kl_weight)
         alpha = self.alpha()
-        prior_loss = self.prior_loss(a, q, prior)
-        prior_kl = prior_loss if self.prior.output_space == "latent" else None
+        prior_loss = self.prior_loss_for(self.prior, a, q, prior)
+        val_prior_kl_by_space = {
+            "latent": prior_loss if self.prior.output_space == "latent" else None,
+            "action": None,
+        }
         gq, gbc, val_actor_kl = actor_term_gradients(
             lambda actor: self.actor_terms(
                 actor, s, goals, condition, sg(prior), actor_key
@@ -886,6 +1070,8 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             "decoder/rec": rec,
             "decoder/rec_to_shuffled": rec
             / (reconstruction_mse(rep.decode(s, roll(mu)), a) + 1e-8),
+            "data/rt_score_gap": data_rt["rt_score_gap"],
+            "data/rt_mse": data_rt["rt_mse"],
             "latent/kl": standard_kl(q).mean(),
             "latent/active_fraction": active.mean(),
             "latent/mu_rms": jnp.sqrt(jnp.square(mu).mean()),
@@ -899,6 +1085,14 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             "balance/crl_to_kl": crl_grad / (kl_grad + 1e-8),
             "balance/q_to_kl": actor_grad_info["balance/q_to_alpha_bc"],
         }
+        if sec_prior_mod is not None:
+            sec_loss = self.prior_loss_for(sec_prior_mod, a, q, sec_prior)
+            sec_metric = (
+                "prior/nll" if sec_prior_mod.output_space == "action" else "prior/kl"
+            )
+            metrics[sec_metric] = sec_loss
+            if sec_prior_mod.output_space == "latent":
+                val_prior_kl_by_space["latent"] = sec_loss
         if self.actor.output_space == "latent":
             cycle = rep.latent(s, actor_actions)
             # Over active dimensions only: the decoder ignores inactive ones,
@@ -910,17 +1104,31 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             metrics["actor/kl"] = val_actor_kl
             metrics["actor/weighted_kl"] = alpha * val_actor_kl
         metrics.update({f"prior/{k}": v for k, v in prior_info.items()})
+        if sec_prior_mod is not None:
+            metrics.update(
+                {f"prior_{self.prior.output_space}/{k}": v for k, v in prior_info.items()}
+            )
+            metrics.update(
+                {
+                    f"prior_{sec_prior_mod.output_space}/{k}": v
+                    for k, v in sec_prior_info.items()
+                }
+            )
         metrics.update({f"actor/{k}": v for k, v in actor_info.items()})
         if self.actor_gradient_interval:
             metrics.update(actor_grad_info)
             metrics.update(
                 kl_tracking_metrics(
-                    val_actor_kl, alpha, self.target_kl, prior_kl=prior_kl
+                    val_actor_kl,
+                    alpha,
+                    self.target_kl,
+                    prior_kl=val_prior_kl_by_space[self.actor.output_space],
                 )
             )
-        for name, _, _, h_target_kl in self.extra_actor_specs:
+        for name, _, _, h_target_kl, h_space, _ in self.extra_actor_specs:
             h_actor = self.extra_actors[name]
             h_alpha = self.extra_alphas[name]()
+            h_prior = priors_by_space[h_space]
             h_pi = h_actor(s, goals, condition)
             h_actions, h_info = policy_metrics(h_actor, h_pi)
             h_sampled_score = self.guided_score(
@@ -928,9 +1136,9 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             )
             h_gq, h_gbc, h_val_kl = actor_term_gradients(
                 lambda actor: self.actor_terms(
-                    actor, s, goals, condition, sg(prior), actor_key
+                    actor, s, goals, condition, sg(h_prior), actor_key
                 )[0],
-                lambda actor: mean_kl(actor(s, goals, condition), sg(prior)).mean(),
+                lambda actor: mean_kl(actor(s, goals, condition), sg(h_prior)).mean(),
                 h_actor,
             )
             h_grad_info = actor_gradient_metrics(h_gq, h_gbc, h_alpha)
@@ -942,12 +1150,12 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                         - h_sampled_score
                     ).mean(),
                     f"{prefix}/actor/std_ratio": (
-                        jnp.exp(h_pi[1]) / jnp.exp(prior[1])
+                        jnp.exp(h_pi[1]) / jnp.exp(h_prior[1])
                     ).mean(),
                     f"{prefix}/balance/q_to_kl": h_grad_info["balance/q_to_alpha_bc"],
                 }
             )
-            if h_actor.output_space == "latent":
+            if h_space == "latent":
                 h_cycle = rep.latent(s, h_actions)
                 metrics[f"{prefix}/actor/cycle_mse_rel"] = (
                     jnp.square(h_cycle - h_pi[0]).mean(0) * active
@@ -962,7 +1170,10 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                     {
                         f"{prefix}/{k}": v
                         for k, v in kl_tracking_metrics(
-                            h_val_kl, h_alpha, h_target_kl, prior_kl=prior_kl
+                            h_val_kl,
+                            h_alpha,
+                            h_target_kl,
+                            prior_kl=val_prior_kl_by_space[h_space],
                         ).items()
                     }
                 )
@@ -976,7 +1187,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         return {f"{k}_val": v for k, v in metrics.items()}
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=32)
 def _compiled_act(rep_graph, policy_graph, inputs, latent, candidates):
     # Graphs are bound once per policy snapshot: as static arguments they
     # would be rehashed on every rollout step (~0.9 ms per call).
