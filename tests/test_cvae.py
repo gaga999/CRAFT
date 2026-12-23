@@ -462,6 +462,17 @@ class CVAEConfigTests(unittest.TestCase):
             "puzzle_4x4_noisy": 83,
             "puzzle_4x4_play": 83,
             "puzzle_4x6_play": 115,
+            "cube_single_noisy": 28,
+            "cube_double_noisy": 37,
+            "cube_triple_noisy": 46,
+            "cube_quadruple_play": 55,
+            "cube_quadruple_noisy": 55,
+            "puzzle_3x3_play": 55,
+            "puzzle_4x5_play": 99,
+            "puzzle_4x5_noisy": 99,
+            "puzzle_4x6_noisy": 115,
+            "scene_play": 40,
+            "scene_noisy": 40,
         }
 
         def count(config, obs):

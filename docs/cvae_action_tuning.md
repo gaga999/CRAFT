@@ -62,9 +62,43 @@ export WANDB_MODE=offline XLA_PYTHON_CLIENT_PREALLOCATE=false
 ```
 
 With the original campaign under `runs/cvae_action_tuning`, merge resumed
-sessions by step and validate the snapshots before plotting.
+sessions by step and validate the snapshots before plotting. The scheduler and
+report now target the campaign below, so check out commit `fea7306` first.
 
 ```bash
 .venv/bin/python scripts/report_cvae_action.py --verify-snapshots --export runs/cvae_action_tuning/results
 uv run --no-project --with matplotlib python scripts/plot_cvae_action.py runs/cvae_action_tuning/results
 ```
+
+## Remaining eleven environments
+
+The second campaign, under `runs/cvae_action_tuning_11`, used the same selection
+and fresh protocol. No environment exceeded its latent score. The two Puzzle 4×5
+environments and Cube Triple Noisy are within about 1.6 standard errors of it.
+Neither Cube Quadruple environment ever succeeded, and neither has a latent score.
+
+| Environment | Latent | Action baseline | Selected action | Gain | Gap | Target KL | Step |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| [Cube Single Noisy](../configs/cvae_action_tuned/cube_single_noisy.yaml) | 99.2 | 90.0 ± 1.90 | 90.0 ± 1.90 | 0.0 | −9.2 | 0.10 | 50k |
+| [Cube Double Noisy](../configs/cvae_action_tuned/cube_double_noisy.yaml) | 24.8 | 0.8 ± 0.56 | 10.0 ± 1.90 | +9.2 | −14.8 | 0.40 | 250k |
+| [Cube Triple Noisy](../configs/cvae_action_tuned/cube_triple_noisy.yaml) | 1.6 | 1.6 ± 0.79 | 1.2 ± 0.69 | −0.4 | −0.4 | 0.40 | 50k |
+| [Cube Quadruple Play](../configs/cvae_action_tuned/cube_quadruple_play.yaml) | — | 0.0 ± 0.00 | 0.0 ± 0.00 | 0.0 | — | 0.15 | 50k |
+| [Cube Quadruple Noisy](../configs/cvae_action_tuned/cube_quadruple_noisy.yaml) | — | 0.0 ± 0.00 | 0.0 ± 0.00 | 0.0 | — | 0.10 | 50k |
+| [Puzzle 3×3 Play](../configs/cvae_action_tuned/puzzle_3x3_play.yaml) | 78.4 | 41.6 ± 3.12 | 41.6 ± 3.12 | 0.0 | −36.8 | 0.25 | 200k |
+| [Puzzle 4×5 Play](../configs/cvae_action_tuned/puzzle_4x5_play.yaml) | 20.0 | 16.8 ± 2.36 | 16.4 ± 2.34 | −0.4 | −3.6 | 1.00 | 350k |
+| [Puzzle 4×5 Noisy](../configs/cvae_action_tuned/puzzle_4x5_noisy.yaml) | 19.2 | 15.6 ± 2.29 | 17.6 ± 2.41 | +2.0 | −1.6 | 0.50 | 50k |
+| [Puzzle 4×6 Noisy](../configs/cvae_action_tuned/puzzle_4x6_noisy.yaml) | 24.0 | 8.8 ± 1.79 | 14.8 ± 2.25 | +6.0 | −9.2 | 0.50 | 300k |
+| [Scene Play](../configs/cvae_action_tuned/scene_play.yaml) | 46.0 | 7.2 ± 1.63 | 36.4 ± 3.04 | +29.2 | −9.6 | 0.30 | 100k |
+| [Scene Noisy](../configs/cvae_action_tuned/scene_noisy.yaml) | 30.0 | 0.0 ± 0.00 | 20.8 ± 2.57 | +20.8 | −9.2 | 0.40 | 350k |
+| **Mean of nine with latent scores** | **38.1** | **20.3** | **27.6** | **+7.4** | **−10.5** | — | — |
+
+Low KL targets were unstable on several environments. When the KL to the learned
+prior stayed above its target, alpha grew without bound, the actor collapsed to
+the prior, and in three runs the gradient norm overflowed. Reducing the actor
+learning rate did not help on Cube Single Noisy. The campaign therefore stops a
+trial once alpha exceeds 1e6 with KL above target, and tried targets up to 16
+times the baseline. Several selected checkpoints precede a decline and depend on
+early stopping.
+
+Selection and fresh evaluation ran on CPU. `confirm` copies the code, packages,
+and snapshots to `EVAL_HOSTS` over ssh.

@@ -48,26 +48,10 @@ def diagnostics(rows):
 
 
 def trend(points):
-    values = [r["success_pct"] for r in points]
-    means = [r["mean3_pct"] for r in points[2:]]
-    if len(values) < 3:
-        return "collecting rollouts"
-    if points[-1]["step"] >= 1000000:
-        return "1M cap"
-    if min(values[-3:]) >= 96:
-        return "three scores >=96%"
-    if len(means) >= 4 and max(means[:-3]) - max(means[-3:]) > 10:
-        return "decline >10 pp for 100k"
-    if len(values) < 6:
-        return "collecting rollouts"
-    delta = (sum(values[-3:]) - sum(values[-6:-3])) / 3
-    if delta >= 4:
-        return f"growth {delta:+.1f} pp"
-    if means[-1] > means[-2] > max(means[:-2]):
-        return "consecutive new highs"
-    if len(means) >= 5 and max(means) - max(means[:-4]) < 4 - 1e-8:
-        return "plateau over 200k"
-    return "unclear"
+    reason = tuning.stop_reason(
+        [(r["step"], round(r["success_pct"] / 2)) for r in points]
+    )
+    return reason or "continue"
 
 
 def show(name, group, points, all_points):
@@ -131,8 +115,13 @@ def save_config(job):
         raise ValueError(f"Conflicting config {target}")
 
 
-def gpu_hours(history):
-    """Wall time of the union of process intervals on this GPU."""
+def runs_script(entry, name):
+    """Remote evaluations hold the whole command line in one ssh argument."""
+    return any(f"scripts/{name}.py" in part for part in entry["command"])
+
+
+def wall_hours(history):
+    """Union of process intervals. Training shares its GPU, evaluation is on CPU."""
     seconds, last = 0, 0
     for entry in history:
         start, end = entry["start"], entry["end"]
@@ -146,6 +135,8 @@ def sensitivity(job, group, points):
     if job["phase"] != "done":
         return {}
     horizon = min(g["step"] for g in job["groups"])
+    if horizon < 150000:
+        return {}
     shared = [r for r in points[2:] if r["step"] <= horizon]
     if not shared or shared[-1]["step"] != horizon:
         raise ValueError(f"Missing shared rollout at {horizon} in {group['run']}")
@@ -220,6 +211,8 @@ def export(jobs, folder, *, verify_snapshots=False):
                 continue
             rows, snapshots = tuning.progress(group)
             points = list(diagnostics(rows))
+            snapshots = {s: p for s, p in snapshots.items() if s <= group["step"]}
+            points = [p for p in points if p["step"] <= group["step"]]
             if verify_snapshots and job["phase"] == "done":
                 data["checkpoints"].extend(snapshot_records(name, group, snapshots))
             base = {
@@ -239,7 +232,9 @@ def export(jobs, folder, *, verify_snapshots=False):
                         "steps": group["step"],
                         "stop": group["stop"],
                         "peak_pct": max(p["success_pct"] for p in points),
-                        "best_mean3_pct": max(p["mean3_pct"] for p in points[2:]),
+                        "best_mean3_pct": max(
+                            (p["mean3_pct"] for p in points[2:]), default=None
+                        ),
                         **sensitivity(job, group, points),
                         "candidates": " ".join(
                             str(c["step"]) for c in tuning.candidates(group)
@@ -251,7 +246,7 @@ def export(jobs, folder, *, verify_snapshots=False):
             data["commands"].append(
                 {
                     "environment": name,
-                    "gpu": job["gpu"],
+                    "gpu": entry["env"].get("CUDA_VISIBLE_DEVICES") or "cpu",
                     "start_unix": entry["start"],
                     "seconds": entry["end"] - entry["start"]
                     if "end" in entry
@@ -311,20 +306,17 @@ def export(jobs, folder, *, verify_snapshots=False):
                     "tuned_pct": t,
                     "tuned_se_pp": selected["se"] * 100,
                     "gain_pp": round(t - b, 1),
-                    "gap_pp": round(t - latent, 1),
+                    "gap_pp": None if latent is None else round(t - latent, 1),
                     "best_kl": best["kl"],
                     "best_lr": best["lr"],
                     "best_step": selected["step"],
                     "baseline_step": baseline["step"],
-                    "train_gpu_hours": gpu_hours(
-                        h for h in job["history"] if "scripts/train.py" in h["command"]
+                    "train_wall_hours": wall_hours(
+                        h for h in job["history"] if runs_script(h, "train")
                     ),
-                    "eval_gpu_hours": gpu_hours(
-                        h
-                        for h in job["history"]
-                        if "scripts/evaluate.py" in h["command"]
+                    "eval_wall_hours": wall_hours(
+                        h for h in job["history"] if runs_script(h, "evaluate")
                     ),
-                    "gpu_hours": gpu_hours(job["history"]),
                 }
             )
     folder.mkdir(parents=True, exist_ok=True)
