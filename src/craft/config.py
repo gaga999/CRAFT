@@ -138,6 +138,10 @@ class CVAEAgentConfig:
     # Prior p(z|s,g) and actor pi(z|s,g) share one architecture.
     policy_width: int = 256
     policy_depth: int = 3
+    # Optional policy MLP capacity overrides for action-space prior/actor heads
+    # (e.g. matching latent actor + decoder rollout parameter count); null inherits policy_width/depth.
+    action_policy_width: int | None = None
+    action_policy_depth: int | None = None
     policy_inputs: list[str] = field(default_factory=list)
     policy_weight_decay: float = 0.0
     # Critic heads on the shared latent; guidance reads their minimum.
@@ -330,6 +334,9 @@ def _validate_cvae(config):
     positive_int(config["latent_dim"], "agent.latent_dim")
     for key in ("policy_width", "policy_depth", "critic_ensemble"):
         positive_int(config[key], f"agent.{key}")
+    for key in ("action_policy_width", "action_policy_depth"):
+        if config[key] is not None:
+            positive_int(config[key], f"agent.{key}")
     for key in (
         "prior_learning_rate",
         "actor_learning_rate",
@@ -500,6 +507,8 @@ LEGACY_CVAE_DEFAULTS = {
     "shift_objects": [],
     "shift_range": [0.4, 1.0],
     "shift_mode": "negative",
+    "action_policy_width": None,
+    "action_policy_depth": None,
     "max_alpha": None,
     "extra_actors": [],
 }

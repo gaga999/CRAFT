@@ -135,9 +135,19 @@ class GaussianPolicy(nnx.Module):
         dim = action_dim if self.output_space == "action" else config["latent_dim"]
         self.shape = (config["chunk_length"], dim)
         self.goal_start = config["goal_start"]
+        width = (
+            config["policy_width"]
+            if self.output_space != "action" or config.get("action_policy_width") is None
+            else config["action_policy_width"]
+        )
+        depth = (
+            config["policy_depth"]
+            if self.output_space != "action" or config.get("action_policy_depth") is None
+            else config["action_policy_depth"]
+        )
         self.network = MLP(
             2 * observation_dim + condition_dim,
-            (config["policy_width"],) * config["policy_depth"],
+            (width,) * depth,
             2 * self.shape[0] * self.shape[1],
             layer_norm=True,
             # Starts near N(0, I): a random log_std head would put some

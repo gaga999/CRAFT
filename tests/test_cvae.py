@@ -1357,6 +1357,95 @@ class CVAEAgentTests(unittest.TestCase):
             atol=1e-7,
         )
 
+    def test_action_policy_capacity_override_isolates_spaces_and_matches_single(self):
+        cfg = {
+            **self.c,
+            "actor_output": "latent",
+            "actor_init": "prior",
+            "policy_width": 8,
+            "policy_depth": 2,
+            "action_policy_width": 12,
+            "action_policy_depth": 4,
+            "extra_actors": [
+                {
+                    "name": "lat_fix",
+                    "initial_alpha": 0.3,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                    "output_space": "latent",
+                },
+                {
+                    "name": "act_adapt",
+                    "initial_alpha": 1.0,
+                    "alpha_learning_rate": 0.0003,
+                    "target_kl": 0.5,
+                    "output_space": "action",
+                },
+            ],
+        }
+        standalone_lat = cvae_agent(
+            {**self.c, "actor_output": "latent", "policy_width": 8, "policy_depth": 2},
+            seed=43,
+        )
+        standalone_act = cvae_agent(
+            {**self.c, "actor_output": "action", "policy_width": 12, "policy_depth": 4},
+            seed=43,
+        )
+        dual = cvae_agent(cfg, seed=43)
+
+        def param_count(mod):
+            return sum(x.size for x in jax.tree.leaves(nnx.state(mod, nnx.Param)))
+
+        # Latent modules keep policy_width/depth; action modules get action_policy_width/depth.
+        self.assertEqual(param_count(dual.prior), param_count(standalone_lat.prior))
+        self.assertEqual(param_count(dual.actor), param_count(standalone_lat.actor))
+        self.assertEqual(
+            param_count(dual.extra_actors["lat_fix"]), param_count(standalone_lat.actor)
+        )
+        self.assertEqual(param_count(dual.action_prior), param_count(standalone_act.prior))
+        self.assertEqual(
+            param_count(dual.extra_actors["act_adapt"]),
+            param_count(standalone_act.actor),
+        )
+        self.assertGreater(param_count(dual.action_prior), param_count(dual.prior))
+
+        # Copy action_prior init weights from standalone_act to verify bit-exact update parity.
+        nnx.update(
+            dual.action_prior, nnx.clone(nnx.state(standalone_act.prior, nnx.Param))
+        )
+        for _ in range(3):
+            m_lat = standalone_lat.update(self.b, stage="joint")
+            m_act = standalone_act.update(self.b, stage="joint")
+            m_dual = dual.update(self.b, stage="joint")
+            self.assertTrue(bool(m_lat["numerics/finite"]))
+            self.assertTrue(bool(m_act["numerics/finite"]))
+            self.assertTrue(bool(m_dual["numerics/finite"]))
+
+        for lhs, rhs in (
+            (dual.representation, standalone_lat.representation),
+            (dual.prior, standalone_lat.prior),
+            (dual.actor, standalone_lat.actor),
+            (dual.action_prior, standalone_act.prior),
+            (dual.extra_actors["act_adapt"], standalone_act.actor),
+            (dual.extra_alphas["act_adapt"], standalone_act.alpha),
+        ):
+            for l_a, l_b in zip(
+                jax.tree.leaves(pure_state(lhs)),
+                jax.tree.leaves(pure_state(rhs)),
+                strict=True,
+            ):
+                np.testing.assert_allclose(l_a, l_b, rtol=1e-6, atol=1e-7)
+
+        # Checkpoint save/restore preserves asymmetric dual-space widths cleanly.
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "asym_cp"
+            save_checkpoint(path, agent=dual, run_state={})
+            restored = cvae_agent(cfg, seed=99)
+            restore_checkpoint(path, agent=restored)
+            dual.update(self.b, stage="joint")
+            restored.update(self.b, stage="joint")
+            self.assertTrue(equal(pure_state(dual), pure_state(restored)))
+
 
 class CVAEConfigTests(unittest.TestCase):
     def test_cvae_action_configs_validate(self):
@@ -1369,6 +1458,8 @@ class CVAEConfigTests(unittest.TestCase):
         saved = load_config(SMOKE)
         del saved["agent"]["actor_output"]
         del saved["agent"]["max_alpha"]
+        del saved["agent"]["action_policy_width"]
+        del saved["agent"]["action_policy_depth"]
         metadata = {"config": saved, "step": 0}
         check_restore(load_config(SMOKE), metadata, evaluate=False)
         with self.assertRaisesRegex(ValueError, "mismatch"):
@@ -1398,6 +1489,9 @@ class CVAEConfigTests(unittest.TestCase):
             "agent.max_alpha=0",
             "agent.max_alpha=-1",
             "agent.max_alpha=0.5",
+            "agent.action_policy_width=0",
+            "agent.action_policy_depth=0",
+            "agent.action_policy_width=1.5",
             "agent.latent_noise=0.2",
             "agent.actor_init=decoder",
             "agent.target_kl=0",
