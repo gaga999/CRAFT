@@ -680,9 +680,6 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                     extra_metrics[f"heads/{name}/{m_key}"] = jnp.where(
                         jnp.isfinite(m_val), m_val, jnp.zeros_like(m_val)
                     )
-                extra_metrics[f"heads/{name}/numerics/finite_train"] = h_finite.astype(
-                    jnp.float32
-                )
                 extra_kl_info[name] = (h_kl, h_alpha, h_target_kl, h_space, h_finite)
                 extra_updates.append(
                     (name, h_actor_grad, h_alpha_grad, h_max_alpha, h_finite)
@@ -799,55 +796,65 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 clamped = jnp.float32(0.0)
             metrics["actor/alpha_clamped_train"] = clamped
 
-        def guarded_update(module, opt, grad, ok):
-            old_mod = nnx.to_pure_dict(nnx.state(module))
-            old_opt = nnx.to_pure_dict(nnx.state(opt))
-            opt.update(module, grad)
+        def rollback_if_failed(module, old_state, ok):
             nnx.update(
                 module,
                 jax.tree.map(
                     lambda new, old: jnp.where(ok, new, old),
                     nnx.to_pure_dict(nnx.state(module)),
-                    old_mod,
-                ),
-            )
-            nnx.update(
-                opt,
-                jax.tree.map(
-                    lambda new, old: jnp.where(ok, new, old),
-                    nnx.to_pure_dict(nnx.state(opt)),
-                    old_opt,
+                    old_state,
                 ),
             )
 
         for name, h_actor_grad, h_alpha_grad, h_max_alpha, h_finite in extra_updates:
-            guarded_update(
-                self.extra_actors[name],
-                self.extra_actor_optimizers[name],
-                h_actor_grad,
-                h_finite,
+            actor_mod = self.extra_actors[name]
+            actor_opt = self.extra_actor_optimizers[name]
+            alpha_mod = self.extra_alphas[name]
+            alpha_opt = self.extra_alpha_optimizers[name]
+
+            old_actor = nnx.to_pure_dict(nnx.state(actor_mod))
+            old_actor_opt = nnx.to_pure_dict(nnx.state(actor_opt))
+            actor_opt.update(actor_mod, h_actor_grad)
+            post_actor_finite = all_finite(nnx.state(actor_mod)) & all_finite(
+                nnx.state(actor_opt)
             )
+
             if h_alpha_grad is not None:
-                guarded_update(
-                    self.extra_alphas[name],
-                    self.extra_alpha_optimizers[name],
-                    h_alpha_grad,
-                    h_finite,
-                )
-            if h_max_alpha is not None:
-                if h_alpha_grad is not None:
+                old_alpha = nnx.to_pure_dict(nnx.state(alpha_mod))
+                old_alpha_opt = nnx.to_pure_dict(nnx.state(alpha_opt))
+                alpha_opt.update(alpha_mod, h_alpha_grad)
+                raw_val = alpha_mod.value[...]
+                if h_max_alpha is not None:
                     log_cap = jnp.log(jnp.array(h_max_alpha, jnp.float32))
-                    raw_val = self.extra_alphas[name].value[...]
-                    h_clamped = (h_finite & (raw_val > log_cap)).astype(jnp.float32)
-                    self.extra_alphas[name].value[...] = jnp.where(
-                        h_finite, jnp.minimum(raw_val, log_cap), raw_val
-                    )
+                    clamped_raw = raw_val > log_cap
+                    alpha_mod.value[...] = jnp.minimum(raw_val, log_cap)
                 else:
-                    h_clamped = jnp.float32(0.0)
-                extra_metrics[f"heads/{name}/actor/alpha_clamped_train"] = h_clamped
+                    clamped_raw = jnp.array(False)
+                post_alpha_finite = (
+                    all_finite(nnx.state(alpha_mod))
+                    & all_finite(nnx.state(alpha_opt))
+                    & jnp.isfinite(alpha_mod())
+                )
+            else:
+                clamped_raw = jnp.array(False)
+                post_alpha_finite = jnp.isfinite(alpha_mod())
+
+            step_ok = h_finite & post_actor_finite & post_alpha_finite
+            rollback_if_failed(actor_mod, old_actor, step_ok)
+            rollback_if_failed(actor_opt, old_actor_opt, step_ok)
+            if h_alpha_grad is not None:
+                rollback_if_failed(alpha_mod, old_alpha, step_ok)
+                rollback_if_failed(alpha_opt, old_alpha_opt, step_ok)
+            if h_max_alpha is not None:
+                extra_metrics[f"heads/{name}/actor/alpha_clamped_train"] = (
+                    step_ok & clamped_raw
+                ).astype(jnp.float32)
+            extra_metrics[f"heads/{name}/numerics/finite_train"] = step_ok.astype(
+                jnp.float32
+            )
             self.extra_rejected_steps[name][...] = self.extra_rejected_steps[name][
                 ...
-            ] + (~h_finite).astype(jnp.int32)
+            ] + (~step_ok).astype(jnp.int32)
             extra_metrics[f"heads/{name}/numerics/rejected_steps_train"] = (
                 self.extra_rejected_steps[name][...].astype(jnp.float32)
             )
@@ -1142,40 +1149,45 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 h_actor,
             )
             h_grad_info = actor_gradient_metrics(h_gq, h_gbc, h_alpha)
-            prefix = f"heads/{name}"
-            metrics.update(
-                {
-                    f"{prefix}/actor/sample_score_drop": (
-                        self.guided_score(s, h_pi[0], goals, policy=h_actor)
-                        - h_sampled_score
-                    ).mean(),
-                    f"{prefix}/actor/std_ratio": (
-                        jnp.exp(h_pi[1]) / jnp.exp(h_prior[1])
-                    ).mean(),
-                    f"{prefix}/balance/q_to_kl": h_grad_info["balance/q_to_alpha_bc"],
-                }
-            )
+            head_metrics = {
+                "actor/sample_score_drop": (
+                    self.guided_score(s, h_pi[0], goals, policy=h_actor)
+                    - h_sampled_score
+                ).mean(),
+                "actor/std_ratio": (
+                    jnp.exp(h_pi[1]) / jnp.exp(h_prior[1])
+                ).mean(),
+                "balance/q_to_kl": h_grad_info["balance/q_to_alpha_bc"],
+            }
             if h_space == "latent":
                 h_cycle = rep.latent(s, h_actions)
-                metrics[f"{prefix}/actor/cycle_mse_rel"] = (
+                head_metrics["actor/cycle_mse_rel"] = (
                     jnp.square(h_cycle - h_pi[0]).mean(0) * active
                 ).sum() / ((latent_variance * active).sum() + 1e-8)
             else:
-                metrics[f"{prefix}/actor/kl"] = h_val_kl
-                metrics[f"{prefix}/actor/weighted_kl"] = h_alpha * h_val_kl
-            metrics.update({f"{prefix}/actor/{k}": v for k, v in h_info.items()})
+                head_metrics["actor/kl"] = h_val_kl
+                head_metrics["actor/weighted_kl"] = h_alpha * h_val_kl
+            head_metrics.update({f"actor/{k}": v for k, v in h_info.items()})
             if self.actor_gradient_interval:
-                metrics.update({f"{prefix}/{k}": v for k, v in h_grad_info.items()})
-                metrics.update(
-                    {
-                        f"{prefix}/{k}": v
-                        for k, v in kl_tracking_metrics(
-                            h_val_kl,
-                            h_alpha,
-                            h_target_kl,
-                            prior_kl=val_prior_kl_by_space[h_space],
-                        ).items()
-                    }
+                head_metrics.update(h_grad_info)
+                head_metrics.update(
+                    kl_tracking_metrics(
+                        h_val_kl,
+                        h_alpha,
+                        h_target_kl,
+                        prior_kl=val_prior_kl_by_space[h_space],
+                    )
+                )
+            h_val_finite = (
+                all_finite(head_metrics)
+                & jnp.isfinite(h_alpha)
+                & all_finite(h_grad_info)
+            )
+            prefix = f"heads/{name}"
+            metrics[f"{prefix}/numerics/finite"] = h_val_finite.astype(jnp.float32)
+            for k, v in head_metrics.items():
+                metrics[f"{prefix}/{k}"] = jnp.where(
+                    jnp.isfinite(v), v, jnp.zeros_like(v)
                 )
         for offset, horizon in horizon_batches.items():
             horizon_logits = rep.logits(

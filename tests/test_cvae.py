@@ -1446,6 +1446,162 @@ class CVAEAgentTests(unittest.TestCase):
             restored.update(self.b, stage="joint")
             self.assertTrue(equal(pure_state(dual), pure_state(restored)))
 
+    def test_dual_space_overflow_head_sanitizes_validation_metrics_for_json(self):
+        cfg = {
+            **self.c,
+            "extra_actors": [
+                {
+                    "name": "lat_ok",
+                    "initial_alpha": 0.3,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                    "output_space": "latent",
+                },
+                {
+                    "name": "act_bad",
+                    "initial_alpha": 1.0,
+                    "alpha_learning_rate": 0.0003,
+                    "target_kl": 0.05,
+                    "output_space": "action",
+                },
+                {
+                    "name": "act_ok",
+                    "initial_alpha": 0.3,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                    "output_space": "action",
+                },
+            ],
+        }
+        base = cvae_agent(cfg, seed=53)
+        base.actor_gradient_interval = 1
+        base.update(self.b, stage="joint")
+
+        for bad_log_alpha in (90.0, jnp.inf):
+            with self.subTest(bad_log_alpha=float(bad_log_alpha)):
+                reference = nnx.clone(base)
+                corrupted = nnx.clone(base)
+                corrupted.extra_alphas["act_bad"].value[...] = jnp.array(
+                    bad_log_alpha, jnp.float32
+                )
+                ref_out = reference.update(self.b, stage="joint")
+                cor_out = corrupted.update(self.b, stage="joint")
+                self.assertTrue(bool(ref_out["numerics/finite"]))
+                self.assertTrue(bool(cor_out["numerics/finite"]))
+                self.assertEqual(
+                    float(cor_out["heads/act_bad/numerics/finite_train"]), 0.0
+                )
+                self.assertEqual(
+                    float(cor_out["heads/act_bad/numerics/rejected_steps_train"]), 1.0
+                )
+                # Train metrics and actor diagnostics must serialize strictly without NaN/Inf.
+                json.dumps(
+                    {
+                        k: float(v)
+                        for k, v in cor_out.items()
+                        if k != "actor_diagnostics"
+                    },
+                    allow_nan=False,
+                )
+                json.dumps(
+                    {k: float(v) for k, v in cor_out["actor_diagnostics"].items()},
+                    allow_nan=False,
+                )
+
+                val_key = jax.random.key(11)
+                val_ref = reference.validation_metrics(self.b, val_key, {})
+                val_cor = corrupted.validation_metrics(self.b, val_key, {})
+                json.dumps(
+                    {k: float(v) for k, v in val_cor.items()}, allow_nan=False
+                )
+                self.assertEqual(
+                    float(val_cor["heads/act_bad/numerics/finite_val"]), 0.0
+                )
+                self.assertEqual(
+                    float(val_cor["heads/lat_ok/numerics/finite_val"]), 1.0
+                )
+                self.assertEqual(
+                    float(val_cor["heads/act_ok/numerics/finite_val"]), 1.0
+                )
+                for key, ref_val in val_ref.items():
+                    if key.startswith("heads/act_bad/"):
+                        continue
+                    np.testing.assert_allclose(
+                        val_cor[key], ref_val, rtol=1e-6, atol=1e-7
+                    )
+
+    def test_dual_space_extra_head_blocks_crossing_exp_overflow_boundary(self):
+        cfg = {
+            **self.c,
+            "extra_actors": [
+                {
+                    "name": "lat_ok",
+                    "initial_alpha": 0.3,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                    "output_space": "latent",
+                },
+                {
+                    "name": "act_bad",
+                    "initial_alpha": 1.0,
+                    "alpha_learning_rate": 0.05,
+                    "target_kl": 1e-7,
+                    "output_space": "action",
+                },
+                {
+                    "name": "act_ok",
+                    "initial_alpha": 0.3,
+                    "alpha_learning_rate": 0.0,
+                    "target_kl": 0.5,
+                    "output_space": "action",
+                },
+            ],
+        }
+        agent = cvae_agent(cfg, seed=59)
+        agent.actor_gradient_interval = 1
+        # Warm up 1 step so actor_init=prior completes and KL > target_kl pushes alpha up.
+        self.assertTrue(bool(agent.update(self.b, stage="joint")["numerics/finite"]))
+        agent.extra_alphas["act_bad"].value[...] = jnp.array(88.70, jnp.float32)
+        self.assertTrue(bool(jnp.isfinite(agent.extra_alphas["act_bad"]())))
+        bad_actor_before = pure_state(agent.extra_actors["act_bad"])
+        bad_alpha_before = pure_state(agent.extra_alphas["act_bad"])
+        bad_alpha_opt_before = pure_state(agent.extra_alpha_optimizers["act_bad"])
+
+        rejected_seen = 0
+        for _ in range(4):
+            out = agent.update(self.b, stage="joint")
+            self.assertTrue(bool(out["numerics/finite"]))
+            self.assertTrue(bool(jnp.isfinite(agent.extra_alphas["act_bad"]())))
+            if float(out["heads/act_bad/numerics/finite_train"]) == 0.0:
+                rejected_seen += 1
+        self.assertGreaterEqual(rejected_seen, 1)
+        self.assertEqual(
+            int(agent.extra_rejected_steps["act_bad"][...]), rejected_seen
+        )
+        # Every rejected step left the overflowing head rolled back to its finite pre-boundary state.
+        self.assertTrue(
+            equal(bad_alpha_before, pure_state(agent.extra_alphas["act_bad"]))
+        )
+        self.assertTrue(
+            equal(
+                bad_alpha_opt_before,
+                pure_state(agent.extra_alpha_optimizers["act_bad"]),
+            )
+        )
+        self.assertTrue(
+            equal(bad_actor_before, pure_state(agent.extra_actors["act_bad"]))
+        )
+
+        # Checkpoint save/restore and strict JSON validation serialization both succeed.
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "boundary_cp"
+            save_checkpoint(path, agent=agent, run_state={})
+            restored = cvae_agent(cfg, seed=99)
+            restore_checkpoint(path, agent=restored)
+            self.assertTrue(equal(pure_state(agent), pure_state(restored)))
+        val = agent.validation_metrics(self.b, jax.random.key(0), {})
+        json.dumps({k: float(v) for k, v in val.items()}, allow_nan=False)
+
 
 class CVAEConfigTests(unittest.TestCase):
     def test_cvae_action_configs_validate(self):
