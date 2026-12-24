@@ -749,8 +749,8 @@ def main():
     parser.add_argument(
         "--plots",
         choices=("all", "absolute", "relative", "bars"),
-        default="all",
-        help="Which figure(s) to render",
+        default="absolute",
+        help="Which figure(s) to render (default: absolute)",
     )
     args = parser.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)

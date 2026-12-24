@@ -315,8 +315,15 @@ For practical tuning across manipulation tasks without per-task $\alpha$ search,
 `target_kl ∈ [0.05, 0.15]` with an explicit `max_alpha` cap avoids both loose-end
 variance and KL-floor divergence.
 
-## Data and scripts
+## Data, W&B logs, and scripts
 
+- **W&B evidence (`LACRL/craft`, group `cvae-latent-alpha-20261224`):**
+  [Summary run (figures, 102-head endpoint table, 3-seed summary, and 17-run config index)](https://forge.coreweave.com/wandb/LACRL/craft/runs/cvae-latent-alpha-20261224-summary).
+  Each of the 17 multi-head runs (`6` Pass 2 + `5` Phase 3A + `6` Phase 3B) logs
+  its full resolved configuration (`heads_summary`, `kl_weight`, `discount`,
+  `weight_decay`, `target_kl`, and `agent.extra_actors`), attaches a sanitized
+  `resolved_config.yaml`, and merges 50k–300k paired CPU evaluations under
+  `paired_eval/*` alongside 300k training/validation diagnostics.
 - Digitized CRL+AC Fig. 14 baseline table:
   [docs/data/crl_ac_alpha_fig14.csv](data/crl_ac_alpha_fig14.csv), generated
   from `arXiv:2608.30640v1` via [scripts/read_crl_ac_alpha.py](../scripts/read_crl_ac_alpha.py).
@@ -330,7 +337,16 @@ variance and KL-floor divergence.
   and [scripts/plot_cvae_multiseed.py](../scripts/plot_cvae_multiseed.py).
 
 ```bash
-python scripts/plot_cvae_vs_crl_ac_fig14.py --runs-dir runs --out-dir docs/figures
+# Reproduce a multi-head run from any downloaded resolved_config.yaml (e.g. from W&B):
+python scripts/train.py --config resolved_config.yaml
+
+# Paired independent evaluation of a multi-head checkpoint (50 ep/goal):
+python scripts/eval_cvae_dual_paired.py \
+  --checkpoint "$RUN/checkpoints/step-00300000.msgpack" \
+  --output-dir runs/eval_paired/puzzle_4x4_play --episodes 50 --mean8-all
+
+# Regenerate the five figures in docs/figures/:
+python scripts/plot_cvae_vs_crl_ac_fig14.py --runs-dir runs --out-dir docs/figures --plots absolute
 python scripts/plot_cvae_two_paired_fig14.py --runs-dir runs --out-dir docs/figures
 python scripts/plot_cvae_multiseed.py --runs-dir runs --out-dir docs/figures
 ```

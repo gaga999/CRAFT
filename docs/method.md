@@ -261,6 +261,10 @@ vs `target_kl` with `actor/alpha_train`; `actor/score_gain_val` vs
 `prior/score_gain_val` (guidance gain); `actor/action_mse_rel_val`,
 `actor/cycle_mse_rel_val` (leaving the data); then success of actor vs prior.
 
+For fixed-$\alpha$ vs. adaptive `target_kl` sweeps, gradient-ratio collapse
+thresholds, and three-seed cross-task transfer on the clean 300k benchmark, see
+[cvae_alpha_sensitivity.md](cvae_alpha_sensitivity.md).
+
 ### Manipulation tuning
 
 Shipped manipulation configs equal the run stored in `runs/best/<task>/`
