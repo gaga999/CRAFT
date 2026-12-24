@@ -487,14 +487,14 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
     fig.text(
         0.5,
         0.010,
-        "Each seed evaluated with 50 paired episodes/goal (750 episodes/task across "
-        "3 seeds). On sample/1, Adaptive cuts 3-seed spread in half (21.6 vs 43.7 pp; "
-        "flatter in 8/9 task-seed pairs, t=3.20).\n"
-        "On mean/1, scene-play & cube-single-noisy Fixed curves are flat (9.5–10.5 pp), "
-        "but puzzle-4x4-play still collapses on every seed (60.1 pp) while Adapt "
-        "0.3×tk hits 89.7±3.3% (s1) / 84.3±6.6% (m1).",
+        "Each seed: 50 paired episodes/goal (750 ep/task over 3 seeds). Shared fixed "
+        "α ≥ 1.0 collapses puzzle-4x4-play on every seed (60.1–67.7 pp drop), while "
+        "Adapt 0.3×tk hits 89.7±3.3% (s1) / 84.3±6.6% (m1).\n"
+        "Methodological note: CRL+AC {1,3,10} and CVAE Fixed {0.3,1,3} sweep shared "
+        "linear α, whereas CVAE Adapt sweeps per-task centered target_kl (nonlinear "
+        "dual map); bottom bars report per-grid spread, not equivalent linear widths.",
         ha="center",
-        fontsize=8.2,
+        fontsize=8.0,
         color="#444444",
     )
     fig.subplots_adjust(left=0.055, right=0.975, top=0.842, bottom=0.105)

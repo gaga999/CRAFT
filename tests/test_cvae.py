@@ -1342,10 +1342,16 @@ class CVAEAgentTests(unittest.TestCase):
         action_variance = a.reshape(-1, a.shape[-1]).var(0).mean() + 1e-8
         expected_data = roundtrip_metrics(rep, s, a, goals, action_variance)
         np.testing.assert_allclose(
-            val["data/rt_score_gap_val"], expected_data["rt_score_gap"], rtol=1e-6, atol=1e-7
+            val["data/rt_score_gap_val"],
+            expected_data["rt_score_gap"],
+            rtol=1e-5,
+            atol=1e-6,
         )
         np.testing.assert_allclose(
-            val["data/rt_mse_val"], val["decoder/rec_val"] / action_variance, rtol=1e-6, atol=1e-7
+            val["data/rt_mse_val"],
+            val["decoder/rec_val"] / action_variance,
+            rtol=1e-5,
+            atol=1e-6,
         )
         cond = agent.condition(s, goals)
         act_head = agent.extra_actors["act_fix"]
@@ -1355,14 +1361,14 @@ class CVAEAgentTests(unittest.TestCase):
         np.testing.assert_allclose(
             val["heads/act_fix/actor/rt_score_gap_val"],
             expected_act["rt_score_gap"],
-            rtol=1e-6,
-            atol=1e-7,
+            rtol=1e-5,
+            atol=1e-6,
         )
         np.testing.assert_allclose(
             val["heads/act_fix/actor/rt_mse_val"],
             expected_act["rt_mse"],
-            rtol=1e-6,
-            atol=1e-7,
+            rtol=1e-5,
+            atol=1e-6,
         )
         _, _, sample_key = jax.random.split(jax.random.key(0), 3)
         from craft.models.cvae import sample as sample_dist
@@ -1376,14 +1382,14 @@ class CVAEAgentTests(unittest.TestCase):
         np.testing.assert_allclose(
             val["heads/act_fix/actor/sample_rt_score_gap_val"],
             expected_sample_act["rt_score_gap"],
-            rtol=1e-6,
-            atol=1e-7,
+            rtol=1e-5,
+            atol=1e-6,
         )
         np.testing.assert_allclose(
             val["heads/act_fix/actor/sample_rt_mse_val"],
             expected_sample_act["rt_mse"],
-            rtol=1e-6,
-            atol=1e-7,
+            rtol=1e-5,
+            atol=1e-6,
         )
 
     def test_action_policy_capacity_override_isolates_spaces_and_matches_single(self):

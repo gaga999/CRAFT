@@ -172,8 +172,9 @@ actor and action MSE. The launcher selects them by default.
 `agent.method: cvae` ([agents/cvae.py](src/craft/agents/cvae.py)) is a
 goal-conditioned CVAE on the same CRL representation, with a BC prior and a
 separately guided actor (SPiRL-style). The latent manipulation configs are tuned per task
-([findings](docs/method.md#manipulation-tuning)); the others keep their CRAFT
-representation, data and schedule settings.
+([findings](docs/method.md#manipulation-tuning)); fixed-vs-adaptive regularization
+sensitivity is documented in [cvae_alpha_sensitivity.md](docs/cvae_alpha_sensitivity.md).
+The remaining tasks keep their CRAFT representation, data and schedule settings.
 
 ```text
 posterior q(z|s,A): CRL backbone -> (mu_q, log std_q) per token   (never sees g)

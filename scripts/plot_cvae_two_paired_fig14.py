@@ -249,17 +249,17 @@ def plot_shared_grid_fig14(runs_dir: Path, out_path: Path):
     fig.text(
         0.5,
         0.011,
-        f"5-task mean 300k Max−Min spread — sample/1: Fixed "
-        f"{np.mean(fix_ranges['sample/1']):.1f} pp vs. Adaptive "
-        f"{np.mean(adp_ranges['sample/1']):.1f} pp "
-        f"(paper CRL+AC {{1,3,10}}: 44.1–46.5 pp)  |  mean/1: Fixed "
-        f"{np.mean(fix_ranges['mean/1']):.1f} pp vs. Adaptive "
-        f"{np.mean(adp_ranges['mean/1']):.1f} pp.\n"
-        "50k–250k: 10 ep/goal paired CPU eval; 300k: 50 ep/goal paired CPU eval. "
-        "All Fixed {0.3, 1.0, 3.0} share the same critic per task (Phase 3A); "
-        "all Adaptive share the same critic (Pass 2).",
+        f"300k Max−Min spread (5-task mean) — Shared fixed α {{0.3, 1, 3}}: "
+        f"{np.mean(fix_ranges['sample/1']):.1f} pp (s1) / "
+        f"{np.mean(fix_ranges['mean/1']):.1f} pp (m1) "
+        "[CRL+AC {1,3,10} ref: 44.1–46.5 pp]; "
+        f"per-task target_kl {{3×, 1×, 0.3×}}: {np.mean(adp_ranges['sample/1']):.1f} pp "
+        f"(s1) / {np.mean(adp_ranges['mean/1']):.1f} pp (m1).\n"
+        "Note: target_kl uses per-task centers and maps nonlinearly to α, so its spread "
+        "is not directly equated to linear-α grids. 50k–250k: 10 ep/goal; 300k: "
+        "50 ep/goal paired CPU eval (Phase 3A Fixed / Pass 2 Adaptive).",
         ha="center",
-        fontsize=8.3,
+        fontsize=8.2,
         color="#444444",
     )
     plt.tight_layout(rect=[0.008, 0.048, 0.994, 0.892])

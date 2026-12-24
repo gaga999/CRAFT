@@ -351,5 +351,20 @@ python scripts/plot_cvae_two_paired_fig14.py --runs-dir runs --out-dir docs/figu
 python scripts/plot_cvae_multiseed.py --runs-dir runs --out-dir docs/figures
 ```
 
-*Note: A controlled shared-critic dual-space comparison (latent vs. direct-action
-CVAE over matched 100× fixed-$\alpha$ grids) is currently in progress.*
+## Ongoing work and branch notes
+
+- **In-progress dual-space comparison (do not modify running code mid-campaign):**
+  A controlled shared-critic comparison between latent and direct-action CVAE
+  actors over matched fixed-$\alpha$ grids (with `max_alpha` cap and round-trip
+  exploitation diagnostics implemented on `alpha_experiment`) is currently running
+  Stage 1. Core code under `src/` and the six unified configs under
+  `configs/experiment/` remain frozen until that campaign completes; results
+  will be added in a separate report once verified.
+- **Branch config layout before merging to `cvae`:** On `alpha_experiment`,
+  `configs/experiment/` intentionally keeps only the six clean unified benchmark
+  YAMLs plus `smoke.yaml` (so the 12 historical config links for other
+  manipulation tasks in [manipulation_analysis.md](manipulation_analysis.md) and
+  the locomotion rows in [README.md](../README.md) refer to configs on
+  `origin/cvae`). Before merging `alpha_experiment` back into `cvae`, restore
+  the upstream `configs/experiment/*.yaml` files and move or separate the
+  unified benchmark YAMLs if needed.
