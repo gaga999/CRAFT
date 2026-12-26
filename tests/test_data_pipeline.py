@@ -1,5 +1,6 @@
 """Data-only fixtures and fake updates: no experiment runs or training."""
 
+import importlib.util
 import json
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from threading import enumerate as threads
 from unittest.mock import patch
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 from ogbench.utils import load_dataset
 
@@ -132,12 +134,32 @@ class CompactTests(unittest.TestCase):
         )
         i, _, actor = ds.sample_indices(200000)
         np.testing.assert_array_equal(actor // length, i // length)
+        ds = OfflineDataset(
+            data, 5, 0.9, rng=np.random.default_rng(0), goal_neighbor_steps=20
+        )
+        plan = ds.sample_indices(200000)
+        gap = plan[3] - plan[1]
+        self.assertEqual((gap.min(), gap.max()), (0, 20))
+        np.testing.assert_array_equal(plan[3] // length, plan[0] // length)
+        batch = ds.gather(plan)
+        np.testing.assert_array_equal(batch["neighbor_goals"][:, 0], plan[3] + 1)
+        # The sweep gathers on the device from its own copy of this mapping.
+        spec = importlib.util.spec_from_file_location("sweep", "scripts/sweep.py")
+        sweep = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sweep)
+        rows = np.stack(plan)[:, :100]
+        rows[1:] += 1
+        on_device = sweep.gather({k: jnp.asarray(v) for k, v in data.items()}, rows, 5)
+        self.assertEqual(set(on_device), set(batch))
+        for key, value in on_device.items():
+            np.testing.assert_array_equal(value, batch[key][:100])
         early = i % length < length // 4
         np.testing.assert_allclose((actor - i + 1)[early].mean(), 50, rtol=0.03)
         for bad in (
             {"far_fraction": 1.5},
             {"far_discount": 1.0},
             {"actor_near_fraction": -0.1},
+            {"goal_neighbor_steps": -1},
         ):
             with self.assertRaises(ValueError):
                 OfflineDataset(data, 5, rng=np.random.default_rng(0), **bad)

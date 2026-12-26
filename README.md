@@ -163,6 +163,8 @@ The [selected direct-action configs](configs/cvae_action_tuned) keep the 1M
 schedule used in the separate tuning study. Use the `--steps` value in each
 file's header to reproduce its selected checkpoint. See the
 [fresh scores and reproduction commands](docs/cvae_action_tuning.md).
+Chunks of 10, 25 and 50 actions are compared in the
+[chunk-length ablation](docs/action_chunk_length_ablation.md).
 
 The earlier `configs/output_action` runs use `method: craft`, a deterministic
 actor and action MSE. The launcher selects them by default.

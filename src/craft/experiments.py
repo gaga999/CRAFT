@@ -27,6 +27,7 @@ SAMPLING = (
     "anchors_per_episode",
     "actor_near_fraction",
     "actor_near_discount",
+    "goal_neighbor_steps",
 )
 
 

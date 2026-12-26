@@ -18,7 +18,8 @@ Gradient ownership (all gradients of one step use pre-update parameters):
   learned prior never moves the encoder.
 - prior: KL(sg q || p). No critic signal ever reaches the prior.
 - actor: -score(s, mu_q(s, D(s, z ~ pi)), g) / sg(mean|score|)
-  + sg(alpha) * KL(pi || sg p).
+  + sg(alpha) * KL(pi || sg p); p is the averaged prior with
+  `kl_reference: prior_ema`, with its std scaled by `kl_reference_std`.
 - alpha (log-parameterized): alpha * sg(target_kl - KL(pi || p)), SPiRL's
   dual update toward a target divergence.
 KLs are analytic, averaged over the H*Z latent dimensions and the batch, so
@@ -30,6 +31,7 @@ prior) | actor | joint. With `actor_init: prior` the actor copies the prior's
 weights once, before its first update.
 """
 
+import math
 from functools import lru_cache, partial
 
 import jax
@@ -43,7 +45,7 @@ from craft.losses.contrastive import contrastive_loss, pairwise_auc
 from craft.losses.kl import gaussian_kl
 from craft.losses.reconstruction import reconstruction_mse
 from craft.models.cvae import GaussianPolicy, GaussianRepresentation, sample
-from craft.models.representation import condition_dim
+from craft.models.representation import condition_dim, unit
 from craft.policies.chunk import actor_condition
 
 STAGES = ("representation", "actor", "joint")
@@ -69,6 +71,19 @@ def mean_kl(q, p):
 def standard_kl(q):
     """`mean_kl(q, N(0, I))` -> [B]."""
     return mean_kl(q, (jnp.zeros_like(q[0]), jnp.zeros_like(q[1])))
+
+
+def noisy_goals(goals, key, scale, spread=0.0):
+    """Add Gaussian noise whose std is drawn per sample from U(0, scale).
+
+    With `spread`, an entry of batch std s gets the factor sqrt(1 - (s / spread)^2):
+    full noise if it never varies, none if it varies by `spread` or more.
+    """
+    level, noise = jax.random.split(key)
+    std = scale * jax.random.uniform(level, (len(goals), 1))
+    if spread:
+        std = std * jnp.sqrt(jnp.maximum(0.0, 1 - goals.var(0) / spread**2))
+    return goals + std * jax.random.normal(noise, goals.shape)
 
 
 class CVAEAgent(FiniteUpdates, nnx.Module):
@@ -118,15 +133,23 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         self.contrastive_symmetric = config["contrastive_symmetric"]
         self.reconstruction_weight = config["reconstruction_weight"]
         self.kl_weight = config["kl_weight"]
+        self.goal_consistency = config["goal_consistency"]
+        self.critic_goal_noise = config["critic_goal_noise"]
+        self.policy_goal_noise = config["policy_goal_noise"]
+        self.goal_noise_spread = config["goal_noise_spread"]
+        self.adds_goal_noise = any((self.critic_goal_noise, self.policy_goal_noise))
         # Batches are i.i.d., so a prefix is an unbiased subsample; None: all.
         self.decoder_batch_size = config["decoder_batch_size"]
         self.target_kl = config["target_kl"]
-        # Averaged weights for evaluation only; training never reads them.
+        # Averaged weights for evaluation. Training reads only the averaged prior, and
+        # only as the actor's KL reference (kl_reference: prior_ema).
         self.policy_ema = config["policy_ema"]
         if self.policy_ema:
             self.ema = nnx.Dict(
                 {name: nnx.clone(getattr(self, name)) for name in EMA_MODULES}
             )
+        self.kl_reference = config["kl_reference"]
+        self.kl_reference_std = config["kl_reference_std"]
         self.rngs = rngs
         self.step = nnx.Variable(jnp.array(0, jnp.int32))
 
@@ -146,11 +169,28 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
     def condition(self, states, goals):
         return actor_condition(self.representation, states, goals, self.policy_inputs)
 
+    def reference_prior(self):
+        """The fixed distribution network the actor's KL is measured against."""
+        return self.ema["prior"] if self.kl_reference == "prior_ema" else self.prior
+
+    def reference_distribution(self, states, goals, condition):
+        """The reference prior with its std scaled by `kl_reference_std`."""
+        mean, log_std = self.reference_prior()(states, goals, condition)
+        return mean, log_std + math.log(self.kl_reference_std)
+
     def representation_terms(self, rep, batch, key):
         """Unweighted CRL, reconstruction and KL(q || N(0, I))."""
         s, a = batch["observations"], batch["action_chunks"]
         q = rep.posterior(s, a)
-        logits = rep.critic_logits(s, q[0], batch["value_goals"])
+        goals = batch["value_goals"]
+        if self.adds_goal_noise:
+            goals = noisy_goals(
+                goals,
+                jax.random.fold_in(key, 3),
+                self.critic_goal_noise,
+                self.goal_noise_spread,
+            )
+        logits = rep.critic_logits(s, q[0], goals)
         crl = sum(
             contrastive_loss(
                 x, self.contrastive_loss, symmetric=self.contrastive_symmetric
@@ -160,7 +200,15 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         n = self.decoder_batch_size
         rec = reconstruction_mse(rep.decode(s[:n], sample(q, key)[:n]), a[:n])
         kl = standard_kl(q).mean()
-        return {"crl": crl, "rec": rec, "kl": kl}, q
+        terms = {"crl": crl, "rec": rec, "kl": kl}
+        if self.goal_consistency:
+            goal, later = batch["value_goals"], batch["neighbor_goals"]
+            cosine = [
+                (unit(c.goal(goal)) * unit(c.goal(later))).sum(-1)
+                for c in (rep, *rep.critics)
+            ]
+            terms["consistency"] = 1 - jnp.stack(cosine).mean()
+        return terms, q
 
     def representation_objective(self, rep, batch, key):
         terms, q = self.representation_terms(rep, batch, key)
@@ -168,6 +216,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             terms["crl"]
             + self.reconstruction_weight * terms["rec"]
             + self.kl_weight * terms["kl"]
+            + self.goal_consistency * terms.get("consistency", 0.0)
         )
         return loss, (terms, q)
 
@@ -183,9 +232,12 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             states, rep.latent(states, self.actor.execute(rep, states, z)), goals
         )
 
-    def actor_terms(self, actor, states, goals, condition, prior, key):
-        """Normalized guidance loss and per-sample KL(pi || prior) [B]."""
-        pi = actor(states, goals, condition)
+    def actor_terms(self, actor, states, goals, condition, prior, key, seen=None):
+        """Normalized guidance loss and per-sample KL(pi || prior) [B].
+
+        `seen`: the goals as the policies read them; the critic scores `goals`.
+        """
+        pi = actor(states, goals if seen is None else seen, condition)
         score = self.guided_score(states, sample(pi, key), goals)
         q_loss = -score.mean() / sg(jnp.abs(score).mean() + 1e-6)
         return q_loss, mean_kl(pi, prior), score
@@ -201,8 +253,16 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             batch["action_chunks"],
             batch["actor_goals"],
         )
-        condition = self.condition(s, goals)
-        prior = sg(self.prior(s, goals, condition))
+        seen = goals
+        if self.adds_goal_noise:
+            seen = noisy_goals(
+                goals,
+                self.rngs.updates(),
+                self.policy_goal_noise,
+                self.goal_noise_spread,
+            )
+        condition = self.condition(s, seen)
+        prior = sg(self.reference_distribution(s, seen, condition))
         metrics, grads = {}, {}
         if stage != "actor":
             key = self.rngs.updates()
@@ -212,7 +272,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             )(rep)
             q = sg(q)
             prior_loss, grads["prior"] = nnx.value_and_grad(
-                lambda m: self.prior_loss(a, q, m(s, goals, condition))
+                lambda m: self.prior_loss(a, q, m(s, seen, condition))
             )(self.prior)
             metrics.update(
                 {
@@ -226,19 +286,21 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                     "balance/grad_norm_prior_train": optax.tree.norm(grads["prior"]),
                 }
             )
+            if "consistency" in terms:
+                metrics["critic/goal_consistency_train"] = terms["consistency"]
             if rep.similarity == "cosine":
                 metrics["critic/scale_train"] = rep.temperature()
         if stage != "representation":
             key = self.rngs.updates()
             alpha = self.alpha()
             n = self.decoder_batch_size
-            states, targets, features, reference = jax.tree.map(
-                lambda x: x[:n], (s, goals, condition, prior)
+            states, targets, inputs, features, reference = jax.tree.map(
+                lambda x: x[:n], (s, goals, seen, condition, prior)
             )
 
             def actor_objective(actor):
                 q_loss, kl, score = self.actor_terms(
-                    actor, states, targets, features, reference, key
+                    actor, states, targets, features, reference, key, inputs
                 )
                 return q_loss + sg(alpha) * kl.mean(), (q_loss, kl.mean(), score)
 
@@ -357,6 +419,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         rec_key, actor_key, sample_key = jax.random.split(key, 3)
         condition = self.condition(s, goals)
         prior = self.prior(s, goals, condition)
+        reference = self.reference_distribution(s, goals, condition)
         pi = self.actor(s, goals, condition)
         q = rep.posterior(s, a)
         mu, es = q[0], rep.state_features(s)
@@ -412,7 +475,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         def actor_grad(term):
             def f(actor):
                 q_loss, kl, _ = self.actor_terms(
-                    actor, s, goals, condition, sg(prior), actor_key
+                    actor, s, goals, condition, sg(reference), actor_key
                 )
                 return q_loss if term == "q" else alpha * kl.mean()
 
@@ -434,7 +497,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             "actor/sample_score_drop": (
                 self.guided_score(s, pi[0], goals) - sampled_score
             ).mean(),
-            "actor/std_ratio": (jnp.exp(pi[1]) / jnp.exp(prior[1])).mean(),
+            "actor/std_ratio": (jnp.exp(pi[1]) / jnp.exp(reference[1])).mean(),
             "balance/crl_to_rec": crl_grad / (rec_grad + 1e-8),
             "balance/crl_to_kl": crl_grad / (kl_grad + 1e-8),
             "balance/q_to_kl": actor_grad("q") / (actor_grad("kl") + 1e-8),
@@ -445,7 +508,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 jnp.square(cycle - pi[0]).mean(0) * active
             ).sum() / ((latent_variance * active).sum() + 1e-8)
         else:
-            metrics["actor/kl"] = mean_kl(pi, prior).mean()
+            metrics["actor/kl"] = mean_kl(pi, reference).mean()
             metrics["actor/weighted_kl"] = alpha * metrics["actor/kl"]
         metrics.update({f"prior/{k}": v for k, v in prior_info.items()})
         metrics.update({f"actor/{k}": v for k, v in actor_info.items()})

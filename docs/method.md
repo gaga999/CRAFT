@@ -335,3 +335,17 @@ The average now spans H × action_dim. Matching the latent per-coordinate
 target leaves different total KL budgets and does not establish equivalent
 regularization. The prior target and policy architecture change along with
 the output space. The latent tuning ratio based on prior KL does not apply.
+
+### Options for long action chunks
+
+All are off by default, so shipped configs behave as before.
+
+| Option | Decision | Rationale |
+|---|---|---|
+| `kl_reference: prior_ema` (needs `policy_ema`) | Measure the actor's KL against the averaged prior instead of the current one | The current prior moves with every update. An actor that cannot track it keeps its KL above a small `target_kl`, alpha grows without bound, and guidance is lost. Averaging delays this but does not cure a target that is too small |
+| `critic_goal_noise`, `policy_goal_noise`, `goal_noise_spread` | Add Gaussian noise to the critic's and the policies' training goals, with a per-sample std from U(0, value). An entry with batch std `s` gets the factor `sqrt(1 - (s/spread)^2)`. The actor's score still reads the clean goal | Evaluation goals contain arm poses the data never shows. Entries that barely vary are the least constrained by the data |
+| `goal_consistency` with `data.goal_neighbor_steps` K | Add `1 - cos` between the embeddings of a critic goal and of a state up to K steps later | The arm moves within K steps and the objects mostly do not |
+
+The two goal options come from the latent experiments on the
+`chunk_length_ablation` branch and use its settings. Neither reads the
+environment's state layout.

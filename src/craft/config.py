@@ -82,6 +82,18 @@ class CVAEAgentConfig:
     # beta of KL(q || N(0, I)), per dimension against MSE. Task-dependent:
     # see docs/method.md (0.1 locomotion/navigation, 0.01 manipulation).
     kl_weight: float = 0.1
+    # Gaussian noise on training goals, for goals outside the training data such as
+    # evaluation goals with an unseen arm pose. The same noise scale applies to all
+    # entries; every sample draws it uniformly from [0, value], observation units.
+    critic_goal_noise: float = 0.0
+    policy_goal_noise: float = 0.0
+    # Spread-aware noise: entries whose std over the batch is s get the factor
+    # sqrt(1 - (s / value)^2), and none from s = value on. The less an entry varies in
+    # the data, the less the data constrain the response to it. 0: factor 1 for all.
+    goal_noise_spread: float = 0.0
+    # Weight of 1 - cos between the embeddings of a critic goal and of a state up
+    # to data.goal_neighbor_steps later in its trajectory (slow features).
+    goal_consistency: float = 0.0
     learning_rate: float = 0.0003
     weight_decay: float = 0.01
     max_grad_norm: float = 10.0
@@ -94,6 +106,15 @@ class CVAEAgentConfig:
     critic_ensemble: int = 1
     # Decay of the averaged weights evaluation uses; 0 evaluates current weights.
     policy_ema: float = 0.0
+    # Distribution the actor's KL is measured against: "prior", or "prior_ema", the
+    # averaged prior (needs policy_ema). The current prior jitters with every update;
+    # an actor that cannot track it keeps its KL above a small target and alpha grows
+    # without bound.
+    kl_reference: str = "prior"
+    # The actor's KL reference has the prior's std times this factor. Below 1 the
+    # guided policy samples with less noise than the demonstrations; the prior
+    # itself is unchanged. Mean shifts cost 1/factor^2 more, so raise target_kl.
+    kl_reference_std: float = 1.0
     # bfloat16 token blocks; parameters, heads and losses stay float32.
     mixed_precision: bool = False
     # Samples per batch for the decoder passes (reconstruction and guidance),
@@ -130,6 +151,8 @@ class DataConfig:
     # instead of uniformly over the rest of the episode.
     actor_near_fraction: float = 0.0
     actor_near_discount: float = 0.98
+    # Reach of the neighbor state that agent.goal_consistency compares with.
+    goal_neighbor_steps: int = 0
     workers: int = 2
     prefetch_batches: int = 4
     device_prefetch: int = 2
@@ -278,9 +301,23 @@ def _validate_cvae(config):
         finite_float(config[key], f"agent.{key}")
     for key in ("kl_weight", "policy_weight_decay"):
         finite_float(config[key], f"agent.{key}", strict=False)
+    for key in (
+        "critic_goal_noise",
+        "policy_goal_noise",
+        "goal_noise_spread",
+        "goal_consistency",
+    ):
+        finite_float(config[key], f"agent.{key}", strict=False)
     finite_float(config["policy_ema"], "agent.policy_ema", strict=False)
     if config["policy_ema"] >= 1:
         raise ValueError("agent.policy_ema must be in [0, 1)")
+    if config["kl_reference"] not in ("prior", "prior_ema"):
+        raise ValueError("agent.kl_reference must be prior or prior_ema")
+    finite_float(config["kl_reference_std"], "agent.kl_reference_std")
+    if config["kl_reference_std"] > 1:
+        raise ValueError("agent.kl_reference_std must be in (0, 1]")
+    if config["kl_reference"] == "prior_ema" and not config["policy_ema"]:
+        raise ValueError("agent.kl_reference=prior_ema needs agent.policy_ema > 0")
     if config["decoder_batch_size"] is not None:
         positive_int(config["decoder_batch_size"], "agent.decoder_batch_size")
     if type(config["mixed_precision"]) is not bool:
@@ -334,6 +371,12 @@ LEGACY_CVAE_DEFAULTS = {
     "actor_output": "latent",
     "critic_ensemble": 1,
     "policy_ema": 0.0,
+    "kl_reference": "prior",
+    "kl_reference_std": 1.0,
+    "critic_goal_noise": 0.0,
+    "policy_goal_noise": 0.0,
+    "goal_noise_spread": 0.0,
+    "goal_consistency": 0.0,
     "mixed_precision": False,
     "decoder_batch_size": None,
 }
@@ -343,6 +386,7 @@ LEGACY_DATA_DEFAULTS = {
     "anchors_per_episode": 1,
     "actor_near_fraction": 0.0,
     "actor_near_discount": 0.98,
+    "goal_neighbor_steps": 0,
 }
 LEGACY_EVALUATION_DEFAULTS = {"policy": "actor", "latent": "mean", "candidates": 1}
 
@@ -434,6 +478,13 @@ def validate_config(config):
         finite_float(config["data"][discount], f"data.{discount}")
         if config["data"][share] > 1 or config["data"][discount] >= 1:
             raise ValueError(f"data.{share} must be <= 1 and data.{discount} < 1")
+    positive_int(config["data"]["goal_neighbor_steps"], "data.goal_neighbor_steps", 0)
+    if bool(config["agent"].get("goal_consistency")) != bool(
+        config["data"]["goal_neighbor_steps"]
+    ):
+        raise ValueError(
+            "Set agent.goal_consistency and data.goal_neighbor_steps together"
+        )
     positive_int(config["data"]["anchors_per_episode"], "data.anchors_per_episode")
     if not config["train"]["stages"]:
         raise ValueError("At least one training stage is required")

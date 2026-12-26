@@ -2,7 +2,8 @@
 
     python scripts/sweep.py JOBS --out runs/sweep/r1 --steps 300000
 
-JOBS lines: `<name> <config> [key=value ...]`. Members are vmapped, so they must
+JOBS lines: `<name> <config> [key=value ...]`, where config is a YAML path or a
+name in configs/experiment. Members are vmapped, so they must
 share every array shape and static setting; the dataset, goal sampling, `seed`, `agent.{kl_weight,target_kl,reconstruction_weight}` may differ.
 Each member uses the sampler, initialization and update of `craft --config`, and
 writes an ordinary run directory whose checkpoints `scripts/evaluate.py`
@@ -47,8 +48,26 @@ def with_scalars(agent, values):
     return agent
 
 
+def config_path(name):
+    """A YAML path, or the name of a shipped config in configs/experiment."""
+    if name.endswith(".yaml"):
+        return Path(name)
+    return Path("configs/experiment") / f"{name}.yaml"
+
+
+def extended_schedule(saved, requested):
+    """The saved training settings with a larger step count, if that is all that grew.
+
+    No optimizer setting depends on the total, so this equals a longer first run.
+    """
+    old, new = saved["stages"], requested["stages"]
+    if len(old) != 1 or len(new) != 1 or new[0]["steps"] < old[0]["steps"]:
+        raise ValueError("--extend can only raise the steps of a single stage")
+    return {**saved, "stages": [{**old[0], "steps": new[0]["steps"]}]}
+
+
 class Member:
-    def __init__(self, name, config, out, arrays, resume):
+    def __init__(self, name, config, out, arrays, resume, extend=False):
         self.name, self.config = name, config
         self.engine, self.evaluation = make_random_engines(config["seed"])
         data = config["data"]
@@ -81,14 +100,14 @@ class Member:
         )
         self.config = {**config, "output_dir": str(out / name)}
         if resume:
-            self._resume(out)
+            self._resume(out, extend)
         else:
             self.session = allocate_session(self.config, mode="train")
             self.config["output_dir"] = str(self.session)
         write_json(self.session / "dataset.json", self.identity)
         self.logger = Logger(self.session, self.config)
 
-    def _resume(self, out):
+    def _resume(self, out, extend):
         runs = sorted(p for p in out.glob(f"{self.name}-*") if p.is_dir())
         if len(runs) != 1:
             raise ValueError(f"Expected one run of {self.name} in {out}, got {runs}")
@@ -102,6 +121,8 @@ class Member:
         self.config["output_dir"] = saved["config"]["output_dir"]
         # Evaluation is external to a sweep, so its settings may change.
         before = upgrade_saved_config(saved["config"])
+        if extend:
+            before["train"] = extended_schedule(before["train"], self.config["train"])
         changed = [
             key
             for key in ("seed", "agent", "data", "train", "init")
@@ -120,7 +141,8 @@ class Member:
         )
 
     def indices(self, count):
-        """[count, 3, B] (state, value goal, actor goal) rows, in sampler order."""
+        """[count, 3 or 4, B] rows, in sampler order: state, value goal, actor goal and,
+        with `data.goal_neighbor_steps`, the neighbor goal."""
         n = self.config["data"]["batch_size"]
         plan = np.stack(
             [np.stack(self.data.sample_indices(n)) for _ in range(count)]
@@ -139,14 +161,17 @@ class Member:
 
 
 def gather(arrays, plan, chunk_length):
-    s, g, w = plan
+    s, g, w, *neighbors = plan
     offsets = jnp.arange(chunk_length)
-    return {
+    batch = {
         "observations": arrays["observations"][s],
         "action_chunks": arrays["actions"][s[:, None] + offsets],
         "value_goals": arrays["observations"][g],
         "actor_goals": arrays["observations"][w],
     }
+    if neighbors:
+        batch["neighbor_goals"] = arrays["observations"][neighbors[0]]
+    return batch
 
 
 @functools.partial(jax.jit, static_argnames=("graph", "chunk_length"), donate_argnums=1)
@@ -181,7 +206,12 @@ def main():
     parser.add_argument("--eval-interval", type=int, default=100000)
     parser.add_argument("--save-interval", type=int, default=50000)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument(
+        "--extend", action="store_true", help="let --resume raise the total step count"
+    )
     args = parser.parse_args()
+    if args.extend and not args.resume:
+        raise ValueError("--extend requires --resume")
     intervals = (args.log_interval, args.eval_interval, args.save_interval)
     if any(n < 100 or n % 100 for n in (args.steps, *intervals)):
         raise ValueError("Steps and intervals must be multiples of 100")
@@ -198,8 +228,8 @@ def main():
             f"train.eval_interval={args.eval_interval}",
             f"train.save_interval={args.save_interval}",
         ]
-        config = load_config(f"configs/experiment/{config}.yaml", overrides)
-        members.append(Member(name, config, args.out, arrays, args.resume))
+        config = load_config(config_path(config), overrides)
+        members.append(Member(name, config, args.out, arrays, args.resume, args.extend))
         print("loaded", members[-1].session, flush=True)
     environment = provenance()
     scalars = {

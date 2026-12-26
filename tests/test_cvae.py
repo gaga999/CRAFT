@@ -16,6 +16,7 @@ from test_agent import FakeEnv, assert_equivalent_training, equal, seeded_source
 from test_runtime import snapshot
 
 from craft.agents import create_agent
+from craft.agents.cvae import noisy_goals
 from craft.config import load_config
 from craft.experiments import check_restore, run_experiment
 from craft.losses.action_prior import action_nll
@@ -84,6 +85,39 @@ class KLTests(unittest.TestCase):
         mc = (log_density(z, q) - log_density(z, p)).mean(0)
         np.testing.assert_allclose(gaussian_kl(q, p), mc, rtol=0.02)
         np.testing.assert_allclose(gaussian_kl(q, q), 0.0, atol=1e-7)
+
+
+class GoalRegularizationTests(unittest.TestCase):
+    def test_goal_noise_is_bounded_per_sample_and_optional(self):
+        goals = jnp.zeros((4000, 50))
+        np.testing.assert_array_equal(noisy_goals(goals, jax.random.key(0), 0.0), goals)
+        std = np.asarray(noisy_goals(goals, jax.random.key(0), 2.0)).std(1)
+        self.assertLess(std.max(), 2.0 * 1.5)
+        np.testing.assert_allclose(std.mean(), 1.0, rtol=0.05)
+        # Spread-aware: entries of std 0, 0.4 and 0.6 against a spread of 0.5.
+        wide = jnp.array([[0.0, 0.4, 0.6]]) * jnp.tile(
+            jnp.array([[1.0], [-1]]), (2000, 1)
+        )
+        added = noisy_goals(wide, jax.random.key(1), 1.0, 0.5) - wide
+        rms = np.sqrt(np.square(added).mean(0))
+        np.testing.assert_allclose(rms / rms[0], [1, 0.6, 0], atol=0.05)
+        base = load_config(SMOKE)["agent"]
+        for key in ("critic_goal_noise", "policy_goal_noise"):
+            agent = cvae_agent({**base, key: 1.0})
+            metrics = agent.update(seeded_source()[0].sample(4))
+            self.assertTrue(bool(metrics["numerics/finite"]))
+
+    def test_goal_consistency_pulls_neighbors_together(self):
+        base = load_config(SMOKE)["agent"]
+        batch = seeded_source()[0].sample(4)
+        batch["neighbor_goals"] = batch["value_goals"] + 0.5
+        distance = []
+        for weight in (0.01, 30.0):
+            agent = cvae_agent({**base, "goal_consistency": weight})
+            for _ in range(30):
+                metrics = agent.update(batch)
+            distance.append(float(metrics["critic/goal_consistency_train"]))
+        self.assertTrue(0 <= distance[1] < distance[0])
 
 
 class CVAEAgentTests(unittest.TestCase):
@@ -384,6 +418,52 @@ class CVAEAgentTests(unittest.TestCase):
         )
         self.assertFalse(equal(pure_state(agent.ema["actor"]), pure_state(agent.actor)))
 
+    def test_averaged_prior_as_kl_reference(self):
+        config = {**self.c, "policy_ema": 0.9}
+        with self.assertRaisesRegex(ValueError, "kl_reference"):
+            cvae_agent({**self.c, "kl_reference": "prior_ema"})
+        plain = cvae_agent(config)
+        agent = cvae_agent({**config, "kl_reference": "prior_ema"})
+        for _ in range(3):
+            plain.update(self.b, stage="joint")
+            before = pure_state(agent.ema["prior"])
+            metrics = agent.update(self.b, stage="joint")
+        self.assertTrue(np.isfinite(float(metrics["actor/kl_train"])))
+        # Only the actor sees the reference; the prior and representation do not.
+        self.assertTrue(equal(pure_state(plain.prior), pure_state(agent.prior)))
+        self.assertTrue(
+            equal(pure_state(plain.representation), pure_state(agent.representation))
+        )
+        self.assertFalse(equal(pure_state(plain.actor), pure_state(agent.actor)))
+        self.assertFalse(equal(before, pure_state(agent.ema["prior"])))
+        self.assertIs(agent.reference_prior(), agent.ema["prior"])
+
+    def test_scaled_kl_reference_std(self):
+        for value in (0.0, 1.5, float("nan")):
+            with self.assertRaisesRegex(ValueError, "kl_reference_std"):
+                cvae_agent({**self.c, "kl_reference_std": value})
+        plain, agent = (
+            cvae_agent(self.c),
+            cvae_agent({**self.c, "kl_reference_std": 0.5}),
+        )
+        s, goals = self.b["observations"], self.b["actor_goals"]
+        condition = agent.condition(s, goals)
+        mean, log_std = agent.prior(s, goals, condition)
+        reference = agent.reference_distribution(s, goals, condition)
+        np.testing.assert_allclose(reference[0], mean)
+        np.testing.assert_allclose(
+            jnp.exp(reference[1]), 0.5 * jnp.exp(log_std), rtol=1e-5
+        )
+        for _ in range(3):
+            plain.update(self.b, stage="joint")
+            agent.update(self.b, stage="joint")
+        # Only the actor sees the reference.
+        self.assertTrue(equal(pure_state(plain.prior), pure_state(agent.prior)))
+        self.assertTrue(
+            equal(pure_state(plain.representation), pure_state(agent.representation))
+        )
+        self.assertFalse(equal(pure_state(plain.actor), pure_state(agent.actor)))
+
     def test_best_candidate_never_scores_below_the_mean(self):
         s, goals = self.b["observations"], self.b["actor_goals"]
         rep, key = self.a.representation, jax.random.key(3)
@@ -522,6 +602,9 @@ class CVAEConfigTests(unittest.TestCase):
             "agent.kl_weight=-1",
             "agent.kl_weight=nan",
             "agent.policy_inputs=[goal]",
+            "agent.policy_goal_noise=-1",
+            "agent.goal_consistency=1.0",
+            "data.goal_neighbor_steps=5",
             "agent.method=vae",
             "init.modules=[decoder]",
             "evaluation.policy=decoder",
