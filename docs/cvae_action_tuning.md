@@ -63,6 +63,23 @@ The small network scored 28.3% on average against 31.4% for the larger one, and
 
 ![Fresh success for historical latent, untuned action, untuned small action, and tuned action](figures/cvae_action_comparison.png)
 
+### Ablation
+
+Mean fresh success (%) without KL tuning, over the 16 environments with a latent
+score: six Cube, eight Puzzle, and two Scene.
+
+| Method | With decoder? | Similar scale? | Cube | Puzzle | Scene | All |
+|---|:---:|:---:|---:|---:|---:|---:|
+| Untuned small action | - | - | 37.4 | 27.7 | 3.0 | **28.3** |
+| Untuned action | - | ✓ | 38.1 | 33.4 | 3.6 | **31.4** |
+| Latent | ✓ | ✓ | 51.3 | 52.1 | 38.0 | **50.1** |
+
+With decoder means that the actor outputs a latent and the decoder turns it into
+the action. Similar scale means that the network from state and goal to action has
+about as many parameters as the latent actor plus decoder. All rows use the same
+KL target per environment, which was originally chosen for latent. Removing the
+decoder also changes the prior's training objective.
+
 These runs used training seed 0 and actor learning rate 0.0003. Sampling error
 does not capture training-seed variability. Search budgets and selected steps
 differ. Both the actor and the learned prior change with the output space,
