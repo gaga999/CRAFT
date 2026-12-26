@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import math
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -10,24 +11,36 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import PercentFormatter
 
 NAMES = {
-    "cube_single_play": "Cube Single Play",
-    "cube_double_play": "Cube Double Play",
-    "cube_triple_play": "Cube Triple Play",
-    "puzzle_3x3_noisy": "Puzzle 3×3 Noisy",
-    "puzzle_4x4_noisy": "Puzzle 4×4 Noisy",
-    "puzzle_4x4_play": "Puzzle 4×4 Play",
-    "puzzle_4x6_play": "Puzzle 4×6 Play",
+    f"{family}_{data}": f"{family.replace('_', ' ').title().replace('X', '×')} {data.title()}"
+    for family in (
+        "cube_single",
+        "cube_double",
+        "cube_triple",
+        "cube_quadruple",
+        "puzzle_3x3",
+        "puzzle_4x4",
+        "puzzle_4x5",
+        "puzzle_4x6",
+        "scene",
+    )
+    for data in ("play", "noisy")
 }
 COLORS = {
     "baseline": "#3264ad",
     "half": "#13806f",
     "double": "#bb581d",
+    "quad": "#a3275f",
+    "oct": "#6b7f1a",
+    "hex": "#222222",
     "slow": "#8555af",
 }
 LABELS = {
     "baseline": "Baseline",
     "half": "½ target KL",
     "double": "2× target KL",
+    "quad": "4× target KL",
+    "oct": "8× target KL",
+    "hex": "16× target KL",
     "slow": "Actor LR 0.0001",
 }
 INK = "#16263e"
@@ -46,23 +59,37 @@ def curves(folder):
         for r in read(folder / "evaluations.csv")
         if r["phase"] == "fresh"
     }
-    fig, axes = plt.subplots(2, 4, figsize=(16, 8))
+    names = [n for n in NAMES if any(r["environment"] == n for r in rows)]
+    count = len(names) // 4 + 1
+    height = 4 * count
+    fig, axes = plt.subplots(count, 4, figsize=(16, height), squeeze=False)
     fig.subplots_adjust(
-        left=0.055, right=0.985, bottom=0.10, top=0.79, wspace=0.28, hspace=0.49
-    )
-    fig.text(
-        0.055, 0.93, "CVAE direct action  /  Training rollouts", size=21, weight="bold"
+        left=0.055,
+        right=0.985,
+        bottom=0.8 / height,
+        top=1 - 1.68 / height,
+        wspace=0.28,
+        hspace=0.49,
     )
     fig.text(
         0.055,
-        0.88,
+        1 - 0.56 / height,
+        "CVAE direct action  /  Training rollouts",
+        size=21,
+        weight="bold",
+    )
+    fig.text(
+        0.055,
+        1 - 0.96 / height,
         "Success across five tasks  ·  10 episodes per task every 50k steps  ·  Training and rollout seed 0",
         size=12,
         color=GRAY,
     )
-    for ax, (name, title) in zip(axes.flat, NAMES.items()):
+    for ax in axes.flat[len(names) :]:
+        ax.axis("off")
+    for ax, name in zip(axes.flat, names):
         subset = [r for r in rows if r["environment"] == name]
-        ax.set_title(title, loc="left", size=13, pad=9, weight="bold")
+        ax.set_title(NAMES[name], loc="left", size=13, pad=9, weight="bold")
         ax.grid(axis="y", color="#e1e7ec")
         ax.set_axisbelow(True)
         for key, color in COLORS.items():
@@ -95,7 +122,6 @@ def curves(folder):
         ax.yaxis.set_major_formatter(PercentFormatter(100, decimals=0))
         ax.set_xlabel("Updates (k)", color=GRAY)
     legend = axes.flat[-1]
-    legend.axis("off")
     handles = [
         Line2D([], [], lw=3, color=color, label=LABELS[key])
         for key, color in COLORS.items()
@@ -124,7 +150,7 @@ def curves(folder):
         loc="center left",
         frameon=False,
         fontsize=12,
-        labelspacing=1.15,
+        labelspacing=0.8,
     )
     fig.savefig(folder / "curves.png", dpi=160)
     plt.close(fig)
@@ -133,24 +159,31 @@ def curves(folder):
 def comparison(folder):
     by_name = {r["environment"]: r for r in read(folder / "comparison.csv")}
     names = [n for n in NAMES if n in by_name]
-    fig, ax = plt.subplots(figsize=(13, 3 + 1.05 * len(names)))
-    fig.subplots_adjust(left=0.20, right=0.93, bottom=0.15, top=0.80)
-    fig.text(
-        0.05, 0.91, "CVAE direct action vs. historical latent", size=21, weight="bold"
+    height = 2.6 + 0.78 * len(names)
+    fig, ax = plt.subplots(figsize=(13, height))
+    fig.subplots_adjust(
+        left=0.20, right=0.93, bottom=1.05 / height, top=1 - 1.45 / height
     )
     fig.text(
         0.05,
-        0.855,
+        1 - 0.65 / height,
+        "CVAE direct action vs. historical latent",
+        size=21,
+        weight="bold",
+    )
+    fig.text(
+        0.05,
+        1 - 1.05 / height,
         "Fresh success  ·  250 episodes per environment  ·  Seed 777  ·  Action bars show ±1 episode SE",
         size=12,
         color=GRAY,
     )
     for offset, key, label, color, marker in [
         (-0.23, "latent", "Historical latent", INK, "D"),
-        (0, "baseline", "Action baseline", COLORS["baseline"], "o"),
-        (0.23, "tuned", "Selected action", COLORS["half"], "o"),
+        (0, "baseline", "Untuned action", COLORS["baseline"], "o"),
+        (0.23, "tuned", "Tuned action", COLORS["half"], "o"),
     ]:
-        values = [float(by_name[n][key + "_pct"]) for n in names]
+        values = [float(by_name[n][key + "_pct"] or "nan") for n in names]
         errors = (
             [float(by_name[n][key + "_se_pp"]) for n in names]
             if key != "latent"
@@ -169,6 +202,9 @@ def comparison(folder):
             lw=1.6,
         )
         for v, e, h in zip(values, errors, y, strict=True):
+            if math.isnan(v):
+                ax.text(1.7, h, "no latent score", va="center", size=10, color=GRAY)
+                continue
             ax.text(
                 v + e + 1.7,
                 h,
@@ -190,7 +226,12 @@ def comparison(folder):
     ax.grid(axis="x", color="#dde6ef")
     for i in range(1, len(names), 2):
         ax.axhspan(i - 0.5, i + 0.5, color="#f2f6f9", zorder=-1)
-    ax.legend(loc="upper center", bbox_to_anchor=(0.45, -0.085), ncol=3, frameon=False)
+    ax.legend(
+        loc="upper center",
+        bbox_to_anchor=(0.45, -0.4 / (height - 2.5)),
+        ncol=3,
+        frameon=False,
+    )
     fig.savefig(folder / "comparison.png", dpi=160)
     plt.close(fig)
 
@@ -224,10 +265,10 @@ def tasks(folder):
         color=GRAY,
     )
     for ax, title, matrix, colors, low in (
-        (axes[0], "Selected action  (%)", scores, ["#f2f6f9", "#90bddf", "#174277"], 0),
+        (axes[0], "Tuned action  (%)", scores, ["#f2f6f9", "#90bddf", "#174277"], 0),
         (
             axes[1],
-            "Change from baseline  (pp)",
+            "Change from untuned  (pp)",
             changes,
             ["#9a390f", "#f5f6f7", "#00604d"],
             -100,
@@ -332,8 +373,10 @@ if __name__ == "__main__":
             "font.size": 11,
         }
     )
-    curves(folder)
-    regularization(folder)
+    if (folder / "curves.csv").exists():
+        curves(folder)
+        regularization(folder)
     if (folder / "comparison.csv").exists():
         comparison(folder)
+    if (folder / "evaluations.csv").exists():
         tasks(folder)
