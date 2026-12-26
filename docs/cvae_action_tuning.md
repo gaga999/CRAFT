@@ -5,6 +5,8 @@ environments, mainly through the per-dimension KL target. On the 16
 environments with a latent score, tuning raised mean fresh success from 31.4% to
 42.4%, against 50.1% for latent. Only Puzzle 4×4 Play exceeded its latent score.
 Neither Cube Quadruple environment ever succeeded, and neither has a latent score.
+Shrinking the untuned actor and prior to the latent variant's size did not raise
+the mean (28.3%).
 
 Both variants train a Gaussian encoder and an action decoder for representation
 learning. The latent actor produces a latent that the decoder turns into an
@@ -21,37 +23,45 @@ used, so the reported score is not inflated by picking the best of several.
 
 Untuned action, the baseline, keeps the initial KL target. Tuned action is the
 best setting and checkpoint found in selection, which can be the baseline itself.
-Both use the checkpoint that scored best in selection.
+Untuned small action also keeps the initial KL target but gives the actor and
+prior the [latent config's](../configs/experiment) width and depth. The other two
+action columns use a larger network that matches the parameter count of the latent
+actor plus decoder. All three use the checkpoint that scored best in selection.
 
 Values are percentages with one standard error over 250 episodes for action
 policies. Gain and gap are percentage points relative to untuned action and
 [historical latent Fresh](manipulation_analysis.md), respectively. Target KL
-shows the initial and tuned values when they differ. Each environment links to
-the tuned action config.
+shows the initial and tuned values when they differ. Target KL and step describe
+tuned action, and each environment links to its config.
 
-| Environment | Latent | Untuned action | Tuned action | Gain | Gap | Target KL | Step |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| [Cube Single Play](../configs/cvae_action_tuned/cube_single_play.yaml) | 96.0 | 94.0 ± 1.50 | 94.0 ± 1.50 | 0.0 | −2.0 | 0.15 | 300k |
-| [Cube Single Noisy](../configs/cvae_action_tuned/cube_single_noisy.yaml) | 99.2 | 90.0 ± 1.90 | 90.0 ± 1.90 | 0.0 | −9.2 | 0.10 | 50k |
-| [Cube Double Play](../configs/cvae_action_tuned/cube_double_play.yaml) | 58.8 | 28.4 ± 2.85 | 52.0 ± 3.16 | +23.6 | −6.8 | 0.15 → 0.30 | 450k |
-| [Cube Double Noisy](../configs/cvae_action_tuned/cube_double_noisy.yaml) | 24.8 | 0.8 ± 0.56 | 10.0 ± 1.90 | +9.2 | −14.8 | 0.05 → 0.40 | 250k |
-| [Cube Triple Play](../configs/cvae_action_tuned/cube_triple_play.yaml) | 27.6 | 14.0 ± 2.19 | 14.0 ± 2.19 | 0.0 | −13.6 | 0.15 | 400k |
-| [Cube Triple Noisy](../configs/cvae_action_tuned/cube_triple_noisy.yaml) | 1.6 | 1.6 ± 0.79 | 1.2 ± 0.69 | −0.4 | −0.4 | 0.05 → 0.40 | 50k |
-| [Cube Quadruple Play](../configs/cvae_action_tuned/cube_quadruple_play.yaml) | — | 0.0 ± 0.00 | 0.0 ± 0.00 | 0.0 | — | 0.15 | 50k |
-| [Cube Quadruple Noisy](../configs/cvae_action_tuned/cube_quadruple_noisy.yaml) | — | 0.0 ± 0.00 | 0.0 ± 0.00 | 0.0 | — | 0.10 | 50k |
-| [Puzzle 3×3 Play](../configs/cvae_action_tuned/puzzle_3x3_play.yaml) | 78.4 | 41.6 ± 3.12 | 41.6 ± 3.12 | 0.0 | −36.8 | 0.25 | 200k |
-| [Puzzle 3×3 Noisy](../configs/cvae_action_tuned/puzzle_3x3_noisy.yaml) | 100.0 | 39.2 ± 3.09 | 92.0 ± 1.72 | +52.8 | −8.0 | 0.50 → 1.00 | 850k |
-| [Puzzle 4×4 Play](../configs/cvae_action_tuned/puzzle_4x4_play.yaml) | 72.4 | 69.6 ± 2.91 | 80.0 ± 2.53 | +10.4 | +7.6 | 0.25 → 0.50 | 300k |
-| [Puzzle 4×4 Noisy](../configs/cvae_action_tuned/puzzle_4x4_noisy.yaml) | 72.4 | 58.0 ± 3.12 | 71.2 ± 2.86 | +13.2 | −1.2 | 0.25 → 0.50 | 150k |
-| [Puzzle 4×5 Play](../configs/cvae_action_tuned/puzzle_4x5_play.yaml) | 20.0 | 16.8 ± 2.36 | 16.4 ± 2.34 | −0.4 | −3.6 | 0.25 → 1.00 | 350k |
-| [Puzzle 4×5 Noisy](../configs/cvae_action_tuned/puzzle_4x5_noisy.yaml) | 19.2 | 15.6 ± 2.29 | 17.6 ± 2.41 | +2.0 | −1.6 | 0.25 → 0.50 | 50k |
-| [Puzzle 4×6 Play](../configs/cvae_action_tuned/puzzle_4x6_play.yaml) | 30.4 | 17.2 ± 2.39 | 26.4 ± 2.79 | +9.2 | −4.0 | 0.25 → 0.50 | 500k |
-| [Puzzle 4×6 Noisy](../configs/cvae_action_tuned/puzzle_4x6_noisy.yaml) | 24.0 | 8.8 ± 1.79 | 14.8 ± 2.25 | +6.0 | −9.2 | 0.25 → 0.50 | 300k |
-| [Scene Play](../configs/cvae_action_tuned/scene_play.yaml) | 46.0 | 7.2 ± 1.63 | 36.4 ± 3.04 | +29.2 | −9.6 | 0.15 → 0.30 | 100k |
-| [Scene Noisy](../configs/cvae_action_tuned/scene_noisy.yaml) | 30.0 | 0.0 ± 0.00 | 20.8 ± 2.57 | +20.8 | −9.2 | 0.05 → 0.40 | 350k |
-| **Mean of 16 with latent scores** | **50.1** | **31.4** | **42.4** | **+11.0** | **−7.7** | — | — |
+| Environment | Latent | Untuned action | Untuned small action | Tuned action | Gain | Gap | Target KL | Step |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| [Cube Single Play](../configs/cvae_action_tuned/cube_single_play.yaml) | 96.0 | 94.0 ± 1.50 | 94.0 ± 1.50 | 94.0 ± 1.50 | 0.0 | −2.0 | 0.15 | 300k |
+| [Cube Single Noisy](../configs/cvae_action_tuned/cube_single_noisy.yaml) | 99.2 | 90.0 ± 1.90 | 91.2 ± 1.79 | 90.0 ± 1.90 | 0.0 | −9.2 | 0.10 | 50k |
+| [Cube Double Play](../configs/cvae_action_tuned/cube_double_play.yaml) | 58.8 | 28.4 ± 2.85 | 28.4 ± 2.85 | 52.0 ± 3.16 | +23.6 | −6.8 | 0.15 → 0.30 | 450k |
+| [Cube Double Noisy](../configs/cvae_action_tuned/cube_double_noisy.yaml) | 24.8 | 0.8 ± 0.56 | 2.4 ± 0.97 | 10.0 ± 1.90 | +9.2 | −14.8 | 0.05 → 0.40 | 250k |
+| [Cube Triple Play](../configs/cvae_action_tuned/cube_triple_play.yaml) | 27.6 | 14.0 ± 2.19 | 3.6 ± 1.18 | 14.0 ± 2.19 | 0.0 | −13.6 | 0.15 | 400k |
+| [Cube Triple Noisy](../configs/cvae_action_tuned/cube_triple_noisy.yaml) | 1.6 | 1.6 ± 0.79 | 4.8 ± 1.35 | 1.2 ± 0.69 | −0.4 | −0.4 | 0.05 → 0.40 | 50k |
+| [Cube Quadruple Play](../configs/cvae_action_tuned/cube_quadruple_play.yaml) | — | 0.0 ± 0.00 | 0.0 ± 0.00 | 0.0 ± 0.00 | 0.0 | — | 0.15 | 50k |
+| [Cube Quadruple Noisy](../configs/cvae_action_tuned/cube_quadruple_noisy.yaml) | — | 0.0 ± 0.00 | 0.0 ± 0.00 | 0.0 ± 0.00 | 0.0 | — | 0.10 | 50k |
+| [Puzzle 3×3 Play](../configs/cvae_action_tuned/puzzle_3x3_play.yaml) | 78.4 | 41.6 ± 3.12 | 39.6 ± 3.09 | 41.6 ± 3.12 | 0.0 | −36.8 | 0.25 | 200k |
+| [Puzzle 3×3 Noisy](../configs/cvae_action_tuned/puzzle_3x3_noisy.yaml) | 100.0 | 39.2 ± 3.09 | 58.8 ± 3.11 | 92.0 ± 1.72 | +52.8 | −8.0 | 0.50 → 1.00 | 850k |
+| [Puzzle 4×4 Play](../configs/cvae_action_tuned/puzzle_4x4_play.yaml) | 72.4 | 69.6 ± 2.91 | 21.6 ± 2.60 | 80.0 ± 2.53 | +10.4 | +7.6 | 0.25 → 0.50 | 300k |
+| [Puzzle 4×4 Noisy](../configs/cvae_action_tuned/puzzle_4x4_noisy.yaml) | 72.4 | 58.0 ± 3.12 | 54.8 ± 3.15 | 71.2 ± 2.86 | +13.2 | −1.2 | 0.25 → 0.50 | 150k |
+| [Puzzle 4×5 Play](../configs/cvae_action_tuned/puzzle_4x5_play.yaml) | 20.0 | 16.8 ± 2.36 | 12.8 ± 2.11 | 16.4 ± 2.34 | −0.4 | −3.6 | 0.25 → 1.00 | 350k |
+| [Puzzle 4×5 Noisy](../configs/cvae_action_tuned/puzzle_4x5_noisy.yaml) | 19.2 | 15.6 ± 2.29 | 17.6 ± 2.41 | 17.6 ± 2.41 | +2.0 | −1.6 | 0.25 → 0.50 | 50k |
+| [Puzzle 4×6 Play](../configs/cvae_action_tuned/puzzle_4x6_play.yaml) | 30.4 | 17.2 ± 2.39 | 9.2 ± 1.83 | 26.4 ± 2.79 | +9.2 | −4.0 | 0.25 → 0.50 | 500k |
+| [Puzzle 4×6 Noisy](../configs/cvae_action_tuned/puzzle_4x6_noisy.yaml) | 24.0 | 8.8 ± 1.79 | 7.2 ± 1.63 | 14.8 ± 2.25 | +6.0 | −9.2 | 0.25 → 0.50 | 300k |
+| [Scene Play](../configs/cvae_action_tuned/scene_play.yaml) | 46.0 | 7.2 ± 1.63 | 5.6 ± 1.45 | 36.4 ± 3.04 | +29.2 | −9.6 | 0.15 → 0.30 | 100k |
+| [Scene Noisy](../configs/cvae_action_tuned/scene_noisy.yaml) | 30.0 | 0.0 ± 0.00 | 0.4 ± 0.40 | 20.8 ± 2.57 | +20.8 | −9.2 | 0.05 → 0.40 | 350k |
+| **Mean of 16 with latent scores** | **50.1** | **31.4** | **28.3** | **42.4** | **+11.0** | **−7.7** | — | — |
 
-![Fresh success for historical latent, untuned action, and tuned action](figures/cvae_action_comparison.png)
+The small network scored 28.3% on average against 31.4% for the larger one, and
+28.7% against 28.9% without Puzzle 4×4 Play. Four environments differ by more than
+2.5 combined standard errors: Puzzle 4×4 Play (−48.0 points), Cube Triple Play
+(−10.4), and Puzzle 4×6 Play (−8.0) fell, while Puzzle 3×3 Noisy rose (+19.6).
+
+![Fresh success for historical latent, untuned action, untuned small action, and tuned action](figures/cvae_action_comparison.png)
 
 These runs used training seed 0 and actor learning rate 0.0003. Sampling error
 does not capture training-seed variability. Search budgets and selected steps
@@ -105,6 +115,17 @@ with seed 12345, breaking ties in favor of the baseline and then the earlier
 checkpoint. Seed 777 evaluated the locked baseline and winner once each, sharing
 the result when identical.
 
+### Small network
+
+The small runs override only `agent.policy_width` and `agent.policy_depth`: 512×4
+for Cube Triple Play, Puzzle 4×5 Play and Noisy, and Scene Play, and 256×3 for the
+rest. The larger networks are 244–265 wide with 7–8 layers, or 519–522 wide with 5
+layers for those four. The actor and prior share these settings, so both shrink.
+Each environment was trained once, with seed 0. All 18 used the scheduler's
+stopping rules, while the larger runs of the first seven environments, which
+include all four with a clear difference, were reviewed in segments. These
+differences therefore cannot be attributed to network size alone.
+
 ## Reproduction
 
 Keep the 1M joint schedule and limit the run to the step in the file header.
@@ -117,6 +138,14 @@ export WANDB_MODE=offline XLA_PYTHON_CLIENT_PREALLOCATE=false
 .venv/bin/python scripts/train.py --config configs/cvae_action_tuned/cube_single_play.yaml --steps 300000
 .venv/bin/python scripts/evaluate.py --config "$RUN/config.yaml" \
   --restore "$RUN/snapshot-300000.msgpack" --evaluation-seed 777 evaluation.episodes=50
+```
+
+For a small run, train the untuned config with the latent size and select a
+checkpoint as described above. For example:
+
+```bash
+.venv/bin/python scripts/train.py --config configs/cvae_action/cube_single_play.yaml \
+  agent.policy_width=256 agent.policy_depth=3
 ```
 
 The figure is drawn from [the table's values](figures/cvae_action_comparison.csv).

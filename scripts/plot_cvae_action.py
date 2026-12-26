@@ -159,7 +159,7 @@ def curves(folder):
 def comparison(folder):
     by_name = {r["environment"]: r for r in read(folder / "comparison.csv")}
     names = [n for n in NAMES if n in by_name]
-    height = 2.6 + 0.78 * len(names)
+    height = 2.6 + 0.98 * len(names)
     fig, ax = plt.subplots(figsize=(13, height))
     fig.subplots_adjust(
         left=0.20, right=0.93, bottom=1.05 / height, top=1 - 1.45 / height
@@ -178,11 +178,16 @@ def comparison(folder):
         size=12,
         color=GRAY,
     )
-    for offset, key, label, color, marker in [
-        (-0.23, "latent", "Historical latent", INK, "D"),
-        (0, "baseline", "Untuned action", COLORS["baseline"], "o"),
-        (0.23, "tuned", "Tuned action", COLORS["half"], "o"),
-    ]:
+    series = [
+        ("latent", "Historical latent", INK, "D"),
+        ("baseline", "Untuned action", COLORS["baseline"], "o"),
+        ("small", "Untuned small action", COLORS["double"], "s"),
+        ("tuned", "Tuned action", COLORS["half"], "o"),
+    ]
+    # Scheduler reports have no small-network column.
+    series = [s for s in series if s[0] + "_pct" in by_name[names[0]]]
+    for i, (key, label, color, marker) in enumerate(series):
+        offset = (i - (len(series) - 1) / 2) * 0.69 / len(series)
         values = [float(by_name[n][key + "_pct"] or "nan") for n in names]
         errors = (
             [float(by_name[n][key + "_se_pp"]) for n in names]
@@ -229,7 +234,7 @@ def comparison(folder):
     ax.legend(
         loc="upper center",
         bbox_to_anchor=(0.45, -0.4 / (height - 2.5)),
-        ncol=3,
+        ncol=4,
         frameon=False,
     )
     fig.savefig(folder / "comparison.png", dpi=160)

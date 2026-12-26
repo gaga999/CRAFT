@@ -552,10 +552,16 @@ def execute(job, commands):
         log = Path(entry["log"])
         if entry["exit"]:
             raise RuntimeError(f"Exit {entry['exit']}, inspect {log} before retrying")
-        line = log.read_text().strip().splitlines()[-1]
-        remote = line.removeprefix("Session saved to ")
-        if remote == line or not remote.startswith(repo + "/"):
+        # stderr shares the log, so W&B messages can follow the session line.
+        prefix = "Session saved to "
+        saved = [
+            line.removeprefix(prefix)
+            for line in log.read_text().splitlines()
+            if line.startswith(prefix)
+        ]
+        if len(saved) != 1 or not saved[0].startswith(repo + "/"):
             raise RuntimeError(f"Missing session in {log}")
+        (remote,) = saved
         session = Path(os.path.relpath(remote, repo))
         session.parent.mkdir(parents=True, exist_ok=True)
         # The status file marks completion, so it must arrive after everything else.
