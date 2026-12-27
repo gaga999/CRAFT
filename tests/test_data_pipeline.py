@@ -1,5 +1,6 @@
 """Data-only fixtures and fake updates: no experiment runs or training."""
 
+import importlib.util
 import json
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from threading import enumerate as threads
 from unittest.mock import patch
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 from ogbench.utils import load_dataset
 
@@ -150,6 +152,23 @@ class CompactTests(unittest.TestCase):
         gap = plan[4] - plan[2]
         self.assertEqual((gap.min(), gap.max()), (0, 30))
         np.testing.assert_array_equal(plan[4] // length, plan[0] // length)
+        # The sweep gathers on the device from its own copy of this mapping.
+        spec = importlib.util.spec_from_file_location("sweep", "scripts/sweep.py")
+        sweep = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sweep)
+        rows = np.stack(plan)
+        rows[1:] += 1
+        # This fixture lacks the row after its last transition; compact data has it.
+        picked = np.flatnonzero(rows.max(0) < len(data["observations"]))[:100]
+        on_device = sweep.gather(
+            {k: jnp.asarray(v) for k, v in data.items()},
+            rows[:, picked],
+            5,
+            ds.extra_goals,
+        )
+        self.assertEqual(set(on_device), set(batch))
+        for key, value in on_device.items():
+            np.testing.assert_array_equal(value, batch[key][picked])
         early = i % length < length // 4
         np.testing.assert_allclose((actor - i + 1)[early].mean(), 50, rtol=0.03)
         for bad in (

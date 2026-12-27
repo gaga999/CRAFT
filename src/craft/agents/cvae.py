@@ -1,6 +1,10 @@
 """CVAE baseline on the CRL latent: BC prior plus a KL-constrained guided actor.
 
-Model (all latents [B,H,Z], one Gaussian per action token):
+In action mode prior and actor model pre-tanh actions. The prior fits
+demonstrations by censored NLL. Both policies share the tanh transform,
+so its Jacobian cancels in their KL. The representation stays unchanged.
+
+Latent model (all latents [B,H,Z], one Gaussian per action token):
   posterior q(z | s, A)  shared CRL backbone; the critic head reads mu_q, so
                          phi depends on (s, A) only, never on a goal
   prior     p(z | s, g)  BC policy in latent space (goal-conditioned CVAE prior)
@@ -16,7 +20,8 @@ Gradient ownership (all gradients of one step use pre-update parameters):
   rejects each positive goal with one object moved a few centimetres.
 - prior: KL(sg q || p). No critic signal ever reaches the prior.
 - actor: -score(s, mu_q(s, D(s, z ~ pi)), g) / sg(mean|score|)
-  + sg(alpha) * KL(pi || sg p).
+  + sg(alpha) * KL(pi || sg p); p is the averaged prior with
+  `kl_reference: prior_ema`, with its std scaled by `kl_reference_std`.
 - alpha (log-parameterized): alpha * sg(target_kl - KL(pi || p)), SPiRL's
   dual update toward a target divergence.
 KLs are analytic, averaged over the H*Z latent dimensions and the batch, so
@@ -28,6 +33,7 @@ prior) | actor | joint. With `actor_init: prior` the actor copies the prior's
 weights once, before its first update.
 """
 
+import math
 from functools import lru_cache, partial
 
 import jax
@@ -36,6 +42,7 @@ import optax
 from flax import nnx
 
 from craft.agents.common import FiniteUpdates, all_finite, optimizer
+from craft.losses.action_prior import action_nll
 from craft.losses.contrastive import (
     contrastive_loss,
     pairwise_auc,
@@ -130,8 +137,15 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         )
         self.policy_inputs = tuple(config["policy_inputs"])
         width = condition_dim(config, self.policy_inputs)
-        self.prior = GaussianPolicy(observation_dim, width, config, rngs=rngs)
-        self.actor = GaussianPolicy(observation_dim, width, config, rngs=rngs)
+        self.prior = GaussianPolicy(
+            observation_dim, width, action_dim, config, rngs=rngs
+        )
+        self.actor = GaussianPolicy(
+            observation_dim, width, action_dim, config, rngs=rngs
+        )
+        self.prior_metric = (
+            "prior/nll" if config["actor_output"] == "action" else "prior/kl"
+        )
         self.alpha = LogAlpha(config["initial_alpha"])
         clip = config["max_grad_norm"]
         self.representation_optimizer = optimizer(
@@ -189,12 +203,15 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         # Batches are i.i.d., so a prefix is an unbiased subsample; None: all.
         self.decoder_batch_size = config["decoder_batch_size"]
         self.target_kl = config["target_kl"]
-        # Averaged weights for evaluation only; training never reads them.
+        # Averaged weights for evaluation. Training reads only the averaged prior, and
+        # only as the actor's KL reference (kl_reference: prior_ema).
         self.policy_ema = config["policy_ema"]
         if self.policy_ema:
             self.ema = nnx.Dict(
                 {name: nnx.clone(getattr(self, name)) for name in EMA_MODULES}
             )
+        self.kl_reference = config["kl_reference"]
+        self.kl_reference_std = config["kl_reference_std"]
         self.rngs = rngs
         self.step = nnx.Variable(jnp.array(0, jnp.int32))
 
@@ -213,6 +230,15 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
 
     def condition(self, states, goals):
         return actor_condition(self.representation, states, goals, self.policy_inputs)
+
+    def reference_prior(self):
+        """The fixed distribution network the actor's KL is measured against."""
+        return self.ema["prior"] if self.kl_reference == "prior_ema" else self.prior
+
+    def reference_distribution(self, states, goals, condition):
+        """The reference prior with its std scaled by `kl_reference_std`."""
+        mean, log_std = self.reference_prior()(states, goals, condition)
+        return mean, log_std + math.log(self.kl_reference_std)
 
     def representation_terms(self, rep, batch, key):
         """Unweighted CRL, reconstruction and KL(q || N(0, I))."""
@@ -288,10 +314,17 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         )
         return loss, (terms, q)
 
+    def prior_loss(self, actions, posterior, prior):
+        if self.prior.output_space == "action":
+            return action_nll(actions, prior)
+        return mean_kl(posterior, prior).mean()
+
     def guided_score(self, states, z, goals):
         """Critic score of the chunk z executes, re-encoded under the true state."""
         rep = self.representation
-        return rep.score(states, rep.latent(states, rep.decode(states, z)), goals)
+        return rep.score(
+            states, rep.latent(states, self.actor.execute(rep, states, z)), goals
+        )
 
     def actor_terms(self, actor, states, goals, condition, prior, key, seen=None):
         """Normalized guidance loss and per-sample KL(pi || prior) [B].
@@ -323,7 +356,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 self.goal_noise_spread,
             )
         condition = self.condition(s, seen)
-        prior = sg(self.prior(s, seen, condition))
+        prior = sg(self.reference_distribution(s, seen, condition))
         metrics, grads = {}, {}
         if stage != "actor":
             key = self.rngs.updates()
@@ -332,15 +365,15 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
                 has_aux=True,
             )(rep)
             q = sg(q)
-            prior_kl, grads["prior"] = nnx.value_and_grad(
-                lambda m: mean_kl(q, m(s, seen, condition)).mean()
+            prior_loss, grads["prior"] = nnx.value_and_grad(
+                lambda m: self.prior_loss(a, q, m(s, seen, condition))
             )(self.prior)
             metrics.update(
                 {
                     "critic/loss_train": terms["crl"],
                     "decoder/rec_train": terms["rec"],
                     "latent/kl_train": terms["kl"],
-                    "prior/kl_train": prior_kl,
+                    f"{self.prior_metric}_train": prior_loss,
                     "balance/grad_norm_representation_train": optax.tree.norm(
                         grads["representation"]
                     ),
@@ -426,23 +459,25 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
 
     # Inference and diagnostics ---------------------------------------------
 
-    def policy(self, source="actor", latent="mean", candidates=1):
+    def policy(self, source="actor", latent="mean", candidates=1, weights="ema"):
         """Snapshot of current weights as `(observations, goals, key) -> chunk`.
 
         `source`: the guided actor or the BC prior. `latent`: the Gaussian
         mean (deterministic; `key` unused) or a sample drawn with `key`.
-        `candidates` > 1 adds sampled latents to the chosen one and executes
-        the chunk with the highest guidance score. Reads the averaged weights
-        when `policy_ema` is set.
+        `candidates` > 1 adds sampled candidates to the chosen one and executes
+        the chunk with the highest guidance score. `weights`: `ema` reads the
+        averaged weights when `policy_ema` is set, `raw` always the current ones.
         Create a new policy after further updates.
         """
         if source not in ("actor", "prior") or latent not in ("mean", "sample"):
             raise ValueError("policy source must be actor|prior, latent mean|sample")
         if type(candidates) is not int or candidates < 1:
             raise ValueError("candidates must be an integer >= 1")
+        if weights not in ("ema", "raw"):
+            raise ValueError("weights must be ema|raw")
         modules = (
             self.ema
-            if self.policy_ema
+            if self.policy_ema and weights == "ema"
             else {name: getattr(self, name) for name in EMA_MODULES}
         )
         rep_graph, rep_state = nnx.split(modules["representation"])
@@ -483,6 +518,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         rec_key, actor_key, sample_key = jax.random.split(key, 3)
         condition = self.condition(s, goals)
         prior = self.prior(s, goals, condition)
+        reference = self.reference_distribution(s, goals, condition)
         pi = self.actor(s, goals, condition)
         q = rep.posterior(s, a)
         mu, es = q[0], rep.state_features(s)
@@ -502,10 +538,10 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
 
         def policy_metrics(module, distribution):
             mean = distribution[0]
-            actions = rep.decode(s, mean)
+            actions = module.execute(rep, s, mean)
             swapped_goals = roll(goals)
-            swapped = rep.decode(
-                s, module(s, swapped_goals, self.condition(s, swapped_goals))[0]
+            swapped = module.execute(
+                rep, s, module(s, swapped_goals, self.condition(s, swapped_goals))[0]
             )
             return actions, {
                 "score_gain": (self.guided_score(s, mean, goals) - data_score).mean(),
@@ -516,7 +552,6 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
 
         _, prior_info = policy_metrics(self.prior, prior)
         actor_actions, actor_info = policy_metrics(self.actor, pi)
-        cycle = rep.latent(s, actor_actions)
         # Dimensions whose spread across samples exceeds the posterior noise:
         # they carry information about (s, A). Scale-free.
         active = latent_variance > jnp.exp(2 * q[1]).mean(0)
@@ -539,7 +574,7 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
         def actor_grad(term):
             def f(actor):
                 q_loss, kl, _ = self.actor_terms(
-                    actor, s, goals, condition, sg(prior), actor_key
+                    actor, s, goals, condition, sg(reference), actor_key
                 )
                 return q_loss if term == "q" else alpha * kl.mean()
 
@@ -557,19 +592,23 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
             "latent/active_fraction": active.mean(),
             "latent/mu_rms": jnp.sqrt(jnp.square(mu).mean()),
             "latent/posterior_std": jnp.exp(q[1]).mean(),
-            "prior/kl": mean_kl(q, prior).mean(),
-            # Over active dimensions only: the decoder ignores inactive ones,
-            # whose near-zero spread would otherwise inflate the ratio.
-            "actor/cycle_mse_rel": (jnp.square(cycle - pi[0]).mean(0) * active).sum()
-            / ((latent_variance * active).sum() + 1e-8),
+            self.prior_metric: self.prior_loss(a, q, prior),
             "actor/sample_score_drop": (
                 self.guided_score(s, pi[0], goals) - sampled_score
             ).mean(),
-            "actor/std_ratio": (jnp.exp(pi[1]) / jnp.exp(prior[1])).mean(),
+            "actor/std_ratio": (jnp.exp(pi[1]) / jnp.exp(reference[1])).mean(),
             "balance/crl_to_rec": crl_grad / (rec_grad + 1e-8),
             "balance/crl_to_kl": crl_grad / (kl_grad + 1e-8),
             "balance/q_to_kl": actor_grad("q") / (actor_grad("kl") + 1e-8),
         }
+        if self.actor.output_space == "latent":
+            cycle = rep.latent(s, actor_actions)
+            metrics["actor/cycle_mse_rel"] = (
+                jnp.square(cycle - pi[0]).mean(0) * active
+            ).sum() / ((latent_variance * active).sum() + 1e-8)
+        else:
+            metrics["actor/kl"] = mean_kl(pi, reference).mean()
+            metrics["actor/weighted_kl"] = alpha * metrics["actor/kl"]
         metrics.update({f"prior/{k}": v for k, v in prior_info.items()})
         metrics.update({f"actor/{k}": v for k, v in actor_info.items()})
         for offset, horizon in horizon_batches.items():
@@ -589,15 +628,15 @@ def _compiled_act(rep_graph, policy_graph, inputs, latent, candidates):
     return jax.jit(partial(_act, rep_graph, policy_graph, inputs, latent, candidates))
 
 
-def _best_candidate(rep, distribution, observations, goals, key, latent, n):
-    """Per observation, the decoded candidate the (minimum) critic scores highest."""
+def _best_candidate(rep, module, distribution, observations, goals, key, latent, n):
+    """Per observation, the candidate the (minimum) critic scores highest."""
     b = observations.shape[0]
     repeated = jax.tree.map(lambda x: jnp.repeat(x, n, 0), distribution)
     z = sample(repeated, key)
     if latent == "mean":
         z = z.at[::n].set(distribution[0])
     states, targets = jnp.repeat(observations, n, 0), jnp.repeat(goals, n, 0)
-    actions = rep.decode(states, z)
+    actions = module.execute(rep, states, z)
     scores = rep.score(states, rep.latent(states, actions), targets).reshape(b, n)
     return actions.reshape(b, n, *actions.shape[1:])[jnp.arange(b), scores.argmax(1)]
 
@@ -624,9 +663,9 @@ def _act(
     )
     if candidates == 1:
         z = distribution[0] if latent == "mean" else sample(distribution, key)
-        actions = rep.decode(observations, z)
+        actions = module.execute(rep, observations, z)
     else:
         actions = _best_candidate(
-            rep, distribution, observations, goals, key, latent, candidates
+            rep, module, distribution, observations, goals, key, latent, candidates
         )
     return actions[0] if single else actions

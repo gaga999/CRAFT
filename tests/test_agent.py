@@ -152,6 +152,71 @@ class MixerTests(unittest.TestCase):
                 self.assertNotIn("transpose[", primitives)
 
 
+VALIDATION_METRICS = {
+    f"{name}_val"
+    for name in (
+        "critic/loss",
+        "critic/top1",
+        "critic/logit_positive",
+        "critic/logit_negative",
+        "critic/action_effect",
+        "critic/state_effect",
+        "critic/action_to_state_effect",
+        "critic/phi_norm",
+        "critic/psi_norm",
+        "decoder/rec",
+        "decoder/rec_first",
+        "decoder/rec_noisy",
+        "decoder/rec_shuffled",
+        "decoder/data_cycle_mse",
+        "latent/batch_std",
+        "actor/score_data",
+        "actor/score_gain",
+        "actor/exploit_gap",
+        "actor/exploit_gap_abs",
+        "actor/score_direct",
+        "actor/score_executed",
+        "actor/action_mse_rel",
+        "actor/latent_mse",
+        "actor/cycle_mse",
+        "actor/goal_sensitivity",
+        "balance/crl_to_rec",
+        "balance/q_to_bc",
+        "balance/grad_norm_q",
+        "balance/grad_norm_bc",
+        "actor/bc_action",
+        "actor/bc_latent",
+    )
+}
+# Logged only for actor_output "latent" (they compare z_hat with latents).
+LATENT_ONLY_METRICS = {
+    f"actor/{name}_val"
+    for name in (
+        "exploit_gap",
+        "exploit_gap_abs",
+        "score_direct",
+        "score_executed",
+        "latent_mse",
+        "cycle_mse",
+    )
+}
+TRAIN_METRICS = {
+    f"{name}_train"
+    for name in (
+        "critic/loss",
+        "critic/scale",
+        "decoder/rec",
+        "actor/q_loss",
+        "actor/bc",
+        "actor/bc_action",
+        "actor/bc_latent",
+        "actor/score_gain",
+        "balance/grad_norm_representation",
+        "balance/grad_norm_actor",
+    )
+} | {"numerics/finite"}
+
+
 def variant(config, **changes):
     return seeded_agent(0, 6, 2, {**config, **changes})
 
@@ -379,6 +444,29 @@ class AgentTests(unittest.TestCase):
             self.assertGreater(norm(grads[mode]), 0)
         self.assertFalse(equal(grads["reencoded"], grads["latent"]))
         self.assertTrue(equal(before, pure_state(rep)))
+
+    def test_updates_are_reproducible_and_validation_read_only(self):
+        other = nnx.clone(self.a)
+        self.a.update(self.b)
+        other.update(self.b)
+        self.assertTrue(equal(pure_state(self.a), pure_state(other)))
+        before = pure_state(self.a)
+        key = make_random_engines(1)[1].task_key(0)
+        source = seeded_source()[0]
+        horizons = {
+            5: source.sample_at_offset(4, 5),
+            20: source.sample_at_offset(4, 20),
+        }
+        first = self.a.validation_metrics(self.b, key, horizons)
+        second = self.a.validation_metrics(self.b, key, horizons)
+        self.assertTrue(equal(first, second))
+        self.assertTrue(equal(before, pure_state(self.a)))
+        self.assertTrue(all(np.isfinite(v) for v in first.values()))
+        self.assertEqual(
+            set(first), VALIDATION_METRICS | {"critic/auc_5_val", "critic/auc_20_val"}
+        )
+        train = nnx.clone(self.initial).update(self.b)
+        self.assertEqual(set(train), TRAIN_METRICS)
 
     def test_offset_sampler_returns_exact_future_states_or_none(self):
         source = seeded_source()[0]
@@ -682,6 +770,18 @@ class ActorOutputTests(unittest.TestCase):
                 jax.tree.leaves(states["action"][key]),
             ):
                 np.testing.assert_allclose(x, y, rtol=1e-6, atol=1e-7, err_msg=key)
+
+    def test_metrics_and_advantage_weighting_in_action_mode(self):
+        before = pure_state(self.action)
+        val = self.action.validation_metrics(self.b, jax.random.key(0), {})
+        self.assertEqual(set(val), VALIDATION_METRICS - LATENT_ONLY_METRICS)
+        self.assertTrue(all(np.isfinite(v) for v in val.values()))
+        self.assertTrue(equal(before, pure_state(self.action)))
+        self.assertEqual(set(nnx.clone(self.action).update(self.b)), TRAIN_METRICS)
+        weighted = variant(self.c, actor_output="action", bc_weighting="advantage")
+        metrics = weighted.update(self.b, stage="actor")
+        self.assertTrue(bool(metrics["numerics/finite"]))
+        self.assertIn("actor/weight_mean_train", metrics)
 
     def test_checkpoints_restore_within_mode_and_share_representation(self):
         self.action.update(self.b)

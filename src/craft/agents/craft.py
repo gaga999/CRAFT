@@ -259,16 +259,16 @@ class CRAFTAgent(FiniteUpdates, nnx.Module):
 
     # Inference and diagnostics ---------------------------------------------
 
-    def policy(self, source="actor", latent="mean", candidates=1):
+    def policy(self, source="actor", latent="mean", candidates=1, weights="ema"):
         """Snapshot of current weights as `(observations, goals, key) -> chunk`.
 
         One `jax.jit` over explicit state avoids per-call NNX graph traversal
         during rollouts. The policy is deterministic; `key` is accepted for
         the evaluator interface. Create a new policy after further updates.
-        `source`/`latent`/`candidates` exist for the evaluator interface; CRAFT has only a
-        deterministic actor.
+        `source`/`latent`/`candidates`/`weights` exist for the evaluator interface;
+        CRAFT has only a deterministic actor and no averaged weights.
         """
-        if (source, latent, candidates) != ("actor", "mean", 1):
+        if (source, latent, candidates, weights) != ("actor", "mean", 1, "ema"):
             raise ValueError("CRAFT evaluates only its deterministic actor")
         rep_graph, rep_state = nnx.split(self.representation)
         actor_graph, actor_state = nnx.split(self.actor)

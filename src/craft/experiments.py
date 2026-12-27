@@ -234,11 +234,9 @@ def run_experiment(
                 raise ValueError(
                     f"init.checkpoint representation was built with different agent settings {differs}; copy them from the source run's config"
                 )
-            if (
-                config["agent"]["method"] == "craft"
-                and "actor" in config["init"]["modules"]
-                and source_agent["actor_output"] != config["agent"]["actor_output"]
-            ):
+            if {"actor", "prior"}.intersection(
+                config["init"]["modules"]
+            ) and source_agent["actor_output"] != config["agent"]["actor_output"]:
                 raise ValueError(
                     f"init.checkpoint has a {source_agent['actor_output']!r}-output actor but agent.actor_output is {config['agent']['actor_output']!r}; use init.modules=[representation]"
                 )
@@ -289,8 +287,11 @@ def run_experiment(
 
         def evaluation_metrics():
             options = dict(config["evaluation"])
-            selection = [options.pop(k) for k in ("policy", "latent", "candidates")]
-            policy = agent.policy(*selection)
+            selection = {
+                {"policy": "source"}.get(k, k): options.pop(k)
+                for k in ("policy", "latent", "candidates", "weights")
+            }
+            policy = agent.policy(**selection)
             return evaluate_rollouts(policy, env, engine=evaluation_engine, **options)
 
         if evaluate:
@@ -300,9 +301,11 @@ def run_experiment(
             )
             return session
 
+        latest_checkpoint = session / "checkpoint.msgpack"
+
         def save():
             save_checkpoint(
-                session / "checkpoint.msgpack",
+                latest_checkpoint,
                 agent=agent,
                 run_state=checkpoint_metadata(
                     agent, config, training_engine, identity, environment
@@ -328,6 +331,12 @@ def run_experiment(
                 logger.log(metrics, step=step)
             if step % config["train"]["save_interval"] == 0:
                 save()
+                if config["train"].get("keep_snapshots", False):
+                    # save_checkpoint atomically replaces the latest file, so
+                    # its next write leaves this archived inode intact.
+                    (session / f"snapshot-{step}.msgpack").hardlink_to(
+                        latest_checkpoint
+                    )
 
         try:
             train_offline(

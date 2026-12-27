@@ -113,3 +113,5 @@ Desktop.ini
 *.tmp
 
 analysis
+# Local experiment notes and drafts.
+/communications/

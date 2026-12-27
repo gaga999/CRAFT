@@ -70,6 +70,7 @@ class CVAEAgentConfig:
     representation keys. KL terms are per latent dimension."""
 
     method: str = "cvae"
+    actor_output: str = "latent"
     chunk_length: int = 5
     action_encoder_width: int = 128
     action_encoder_depth: int = 4
@@ -139,6 +140,15 @@ class CVAEAgentConfig:
     critic_ensemble: int = 1
     # Decay of the averaged weights evaluation uses; 0 evaluates current weights.
     policy_ema: float = 0.0
+    # Distribution the actor's KL is measured against: "prior", or "prior_ema", the
+    # averaged prior (needs policy_ema). The current prior jitters with every update;
+    # an actor that cannot track it keeps its KL above a small target and alpha grows
+    # without bound.
+    kl_reference: str = "prior"
+    # The actor's KL reference has the prior's std times this factor. Below 1 the
+    # guided policy samples with less noise than the demonstrations; the prior
+    # itself is unchanged. Mean shifts cost 1/factor^2 more, so raise target_kl.
+    kl_reference_std: float = 1.0
     # bfloat16 token blocks; parameters, heads and losses stay float32.
     mixed_precision: bool = False
     # Samples per batch for the decoder passes (reconstruction and guidance),
@@ -197,6 +207,7 @@ class TrainConfig:
     log_interval: int = 1000
     eval_interval: int = 50000
     save_interval: int = 10000
+    keep_snapshots: bool = False
 
 
 @dataclass
@@ -210,6 +221,9 @@ class EvaluationConfig:
     latent: str = "mean"
     # cvae only: execute the best of this many latents under the critic.
     candidates: int = 1
+    # cvae only: `ema` evaluates the averaged weights when agent.policy_ema is set,
+    # `raw` always the current ones.
+    weights: str = "ema"
 
 
 @dataclass
@@ -312,6 +326,8 @@ def _validate_inputs(inputs, name):
 
 
 def _validate_cvae(config):
+    if config["actor_output"] not in ("latent", "action"):
+        raise ValueError("agent.actor_output must be latent or action")
     positive_int(config["latent_dim"], "agent.latent_dim")
     for key in ("policy_width", "policy_depth", "critic_ensemble"):
         positive_int(config[key], f"agent.{key}")
@@ -357,6 +373,13 @@ def _validate_cvae(config):
     finite_float(config["policy_ema"], "agent.policy_ema", strict=False)
     if config["policy_ema"] >= 1:
         raise ValueError("agent.policy_ema must be in [0, 1)")
+    if config["kl_reference"] not in ("prior", "prior_ema"):
+        raise ValueError("agent.kl_reference must be prior or prior_ema")
+    finite_float(config["kl_reference_std"], "agent.kl_reference_std")
+    if config["kl_reference_std"] > 1:
+        raise ValueError("agent.kl_reference_std must be in (0, 1]")
+    if config["kl_reference"] == "prior_ema" and not config["policy_ema"]:
+        raise ValueError("agent.kl_reference=prior_ema needs agent.policy_ema > 0")
     if config["decoder_batch_size"] is not None:
         positive_int(config["decoder_batch_size"], "agent.decoder_batch_size")
     if type(config["mixed_precision"]) is not bool:
@@ -394,9 +417,7 @@ def _validate_craft(config):
     for key, allowed in choices.items():
         if config[key] not in allowed:
             raise ValueError(f"agent.{key} must be one of {allowed}")
-    if config["action_execution"] != "direct" and (
-        config["actor_output"] != "action"
-    ):
+    if config["action_execution"] != "direct" and (config["actor_output"] != "action"):
         raise ValueError(
             "agent.action_execution=reconstructed executes D(s, E(s, A_hat)) of an action output: it needs actor_output=action"
         )
@@ -425,8 +446,11 @@ LEGACY_AGENT_DEFAULTS = {
 
 
 LEGACY_CVAE_DEFAULTS = {
+    "actor_output": "latent",
     "critic_ensemble": 1,
     "policy_ema": 0.0,
+    "kl_reference": "prior",
+    "kl_reference_std": 1.0,
     "mixed_precision": False,
     "decoder_batch_size": None,
     "critic_goal_noise": 0.0,
@@ -453,7 +477,12 @@ LEGACY_DATA_DEFAULTS = {
     "goal_neighbor_steps": 0,
     "guidance_goal_steps": 0,
 }
-LEGACY_EVALUATION_DEFAULTS = {"policy": "actor", "latent": "mean", "candidates": 1}
+LEGACY_EVALUATION_DEFAULTS = {
+    "policy": "actor",
+    "latent": "mean",
+    "candidates": 1,
+    "weights": "ema",
+}
 
 
 def upgrade_saved_config(config):
@@ -468,7 +497,14 @@ def upgrade_saved_config(config):
         agent = {**LEGACY_CVAE_DEFAULTS, **agent}
     evaluation = {**LEGACY_EVALUATION_DEFAULTS, **config["evaluation"]}
     data = {**LEGACY_DATA_DEFAULTS, **config["data"]}
-    return {**config, "agent": agent, "data": data, "evaluation": evaluation}
+    train = {"keep_snapshots": False, **config["train"]}
+    return {
+        **config,
+        "agent": agent,
+        "data": data,
+        "evaluation": evaluation,
+        "train": train,
+    }
 
 
 def load_config(path, overrides=()):
@@ -555,6 +591,8 @@ def validate_config(config):
         raise ValueError("Training schedule exceeds int32 step capacity")
     for key in ("log_interval", "eval_interval", "save_interval"):
         positive_int(config["train"][key], f"train.{key}")
+    if type(config["train"].get("keep_snapshots", False)) is not bool:
+        raise ValueError("train.keep_snapshots must be a bool")
     for key in ("episodes", "execution_length", "candidates"):
         positive_int(config["evaluation"][key], f"evaluation.{key}")
     if config["evaluation"]["execution_length"] > config["agent"]["chunk_length"]:
@@ -567,13 +605,16 @@ def validate_config(config):
         raise ValueError(
             "evaluation.policy must be actor|prior and evaluation.latent mean|sample"
         )
+    if evaluation["weights"] not in ("ema", "raw"):
+        raise ValueError("evaluation.weights must be ema|raw")
     if config["agent"]["method"] == "craft" and (
         evaluation["policy"],
         evaluation["latent"],
         evaluation["candidates"],
-    ) != ("actor", "mean", 1):
+        evaluation["weights"],
+    ) != ("actor", "mean", 1, "ema"):
         raise ValueError(
-            "CRAFT has only a deterministic actor; evaluation.policy/latent/candidates apply to method=cvae"
+            "CRAFT has only a deterministic actor; evaluation.policy/latent/candidates/weights apply to method=cvae"
         )
     tasks = config["evaluation"]["task_ids"]
     for task in tasks:

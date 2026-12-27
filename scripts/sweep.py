@@ -2,7 +2,8 @@
 
     python scripts/sweep.py JOBS --out runs/sweep/r1 --steps 300000
 
-JOBS lines: `<name> <config> [key=value ...]`. Members are vmapped, so they must
+JOBS lines: `<name> <config> [key=value ...]`, where config is a YAML path or a
+name in configs/experiment. Members are vmapped, so they must
 share every array shape and static setting; the dataset, goal sampling, `seed` and
 `agent.{kl_weight,target_kl,reconstruction_weight,shift_weight,
 goal_corruption,weight_decay}` may differ.
@@ -60,6 +61,13 @@ def with_scalars(agent, values):
     for name in SCALARS:
         vars(agent)[name] = values[name]
     return agent
+
+
+def config_path(name):
+    """A YAML path, or the name of a shipped config in configs/experiment."""
+    if name.endswith(".yaml"):
+        return Path(name)
+    return Path("configs/experiment") / f"{name}.yaml"
 
 
 def extended_schedule(saved, requested):
@@ -243,7 +251,7 @@ def main():
             f"train.eval_interval={args.eval_interval}",
             f"train.save_interval={args.save_interval}",
         ]
-        config = load_config(f"configs/experiment/{config}.yaml", overrides)
+        config = load_config(config_path(config), overrides)
         members.append(Member(name, config, args.out, arrays, args.resume, args.extend))
         print("loaded", members[-1].session, flush=True)
     environment = provenance()

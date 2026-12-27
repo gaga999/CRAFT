@@ -115,10 +115,12 @@ class GaussianRepresentation(Representation):
 
 
 class GaussianPolicy(nnx.Module):
-    """(s, g[, condition]) -> diagonal Gaussian over the chunk latent [B,H,Z]."""
+    """(s, g[, condition]) -> diagonal Gaussian over latent or pre-tanh action chunks."""
 
-    def __init__(self, observation_dim, condition_dim, config, *, rngs):
-        self.shape = (config["chunk_length"], config["latent_dim"])
+    def __init__(self, observation_dim, condition_dim, action_dim, config, *, rngs):
+        self.output_space = config["actor_output"]
+        dim = action_dim if self.output_space == "action" else config["latent_dim"]
+        self.shape = (config["chunk_length"], dim)
         self.goal_start = config["goal_start"]
         self.network = MLP(
             2 * observation_dim + condition_dim,
@@ -130,6 +132,11 @@ class GaussianPolicy(nnx.Module):
             output_kernel_init=nnx.initializers.normal(0.01),
             rngs=rngs,
         )
+
+    def execute(self, rep, states, output):
+        if self.output_space == "action":
+            return jnp.tanh(output)
+        return rep.decode(states, output)
 
     def __call__(self, states, goals, condition=None):
         goals = visible_goal(goals, self.goal_start)

@@ -11,11 +11,10 @@ validated learning result.
 
 ## Run
 
-> **`cvae` branch:** every shipped config runs the [CVAE baseline](#cvae-baseline)
-> (`agent.method: cvae`) with its task's CRAFT representation, data and
-> schedule settings. CRAFT-only overrides below (`agent.actor_output`,
-> `agent.bc_weighting`, ...) need a CRAFT config, e.g.
-> `tests/fixtures/craft_smoke.yaml` or the configs on `main`.
+> `configs/experiment` uses the [latent CVAE](#cvae-baseline).
+> See [actor-output ablation](#actor-output-ablation) for paired action
+> configs. CRAFT-only overrides such as `agent.bc_weighting` require
+> `method: craft`.
 
 ```bash
 uv sync --locked
@@ -34,7 +33,7 @@ The W&B display name defaults to the session directory name; set it with
 `--name` or `logging.name` to find ablations by name:
 
 ```bash
-uv run craft --config configs/experiment/cube_double_play.yaml --name awbc-actor agent.bc_weighting=advantage
+uv run craft --config configs/output_action/cube_double_play.yaml --name awbc-actor agent.bc_weighting=advantage
 ```
 
 ### GPU (NVIDIA Linux)
@@ -142,30 +141,45 @@ and its path, SHA-256, modules and step are recorded in `metadata.json`.
 
 ## Actor-output ablation
 
-`agent.actor_output=action` changes only the actor's output space and its BC
-target. Representation training never reads the actor, so with the same seed
-both modes initialize and train the representation identically (up to XLA
-rounding). Confounds that remain are listed in
-[method details](docs/method.md#actor-output-ablation).
+Pair each latent CVAE in `configs/experiment` with the same filename in
+[`configs/cvae_action`](configs/cvae_action). These seven pairs share data,
+training budgets, per-dimension KL targets and evaluation settings.
+Eight latent configs (noisy double cube, scene, 3x3 play and several larger puzzles) were
+retuned after these pairs were run, so those pairs now also differ in budget or goal options. The
+direct actor matches the latent actor plus decoder within 0.22% by parameter
+count for single-candidate inference. The prior shares the actor architecture,
+so training capacity also changes. Ranking multiple candidates uses the critic.
 
 ```bash
-# Paired joint runs (repeat per seed).
-for output in latent action; do
-  CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda uv run --extra cuda craft \
-    --config configs/experiment/cube_single_noisy.yaml \
-    --name actor-$output-s0 seed=0 agent.actor_output=$output \
-    output_dir=runs/cube_single_noisy-actor_$output-s0
-done
+# One pair. Each command starts a separate run.
+.venv/bin/python scripts/train.py --config configs/experiment/puzzle_3x3_noisy.yaml
+.venv/bin/python scripts/train.py --config configs/cvae_action/puzzle_3x3_noisy.yaml
+
+# Validate the seven direct-action runs. Remove --dry-run to train.
+.venv/bin/python scripts/run_output_action.py --method cvae --gpus 0,1 --dry-run
 ```
 
-The strict control, both actors on one frozen representation, is the
-[2x2 ablation](#actor-bc-2x2-ablation) (cells A and D).
+With `agent.method=cvae`, `agent.actor_output=action` puts both the actor and
+the BC prior in pre-tanh action coordinates. The default remains `latent`.
+Only the representation can be transferred across output spaces. Train the
+new prior before or alongside the actor. Compare rollout success, action
+MSE, score gain, `actor/kl_train` and `balance/q_to_kl_val`. See
+[likelihood and evaluation](docs/method.md#direct-action-cvae).
 
-Compare `evaluation/overall_success`, `actor/score_gain_val`,
-`actor/action_mse_rel_val`, `actor/goal_sensitivity_val` and
-`balance/q_to_bc_val`; `actor/bc_train` is in latent units for one mode and
-action units for the other (`actor/bc_action_*` and `actor/bc_latent_*` are
-both logged in every mode).
+The [selected direct-action configs](configs/cvae_action_tuned) keep the 1M
+schedule used in the separate tuning study. Use the `--steps` value in each
+file's header to reproduce its selected checkpoint. See the
+[fresh scores and reproduction commands](docs/cvae_action_tuning.md).
+Chunks of 10, 25 and 50 actions are compared in the
+[chunk-length ablation](docs/action_chunk_length_ablation.md), with one config
+per task in [`configs/action_chunk_length`](configs/action_chunk_length).
+
+The earlier `configs/output_action` runs use `method: craft`, a deterministic
+actor and action MSE. The launcher selects them by default.
+
+For `method: craft`, also compare `balance/q_to_bc_val`; `actor/bc_action_*` and
+`actor/bc_latent_*` are both logged in every mode. The strict control, both actors on
+one frozen representation, is the [2x2 ablation](#actor-bc-2x2-ablation) (cells A and D).
 
 ## Actor BC 2x2 ablation
 
@@ -200,8 +214,7 @@ $L --variants B --tag recon -- agent.action_execution=reconstructed
 
 `agent.method: cvae` ([agents/cvae.py](src/craft/agents/cvae.py)) is a
 goal-conditioned CVAE on the same CRL representation, with a BC prior and a
-separately guided actor (SPiRL-style). On this branch every shipped config
-uses it. Manipulation configs are tuned per task
+separately guided actor (SPiRL-style). The latent manipulation configs are tuned per task
 ([findings](docs/method.md#manipulation-tuning)); the others keep their CRAFT
 representation, data and schedule settings.
 
@@ -336,12 +349,16 @@ directory to resume or evaluate:
 RUN_DIR="runs/your-printed-run-directory"
 uv run craft --config "$RUN_DIR/config.yaml" --restore "$RUN_DIR/checkpoint.msgpack"
 uv run python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
-  --restore "$RUN_DIR/checkpoint.msgpack" evaluation.episodes=20
+  --restore "$RUN_DIR/checkpoint.msgpack" --evaluation-seed 777 evaluation.episodes=20
 ```
 
-`--evaluation-seed` sets the episode and policy RNGs for standalone evaluation.
-The [chunk-length ablation](docs/chunk_length_ablation.md#reproduction) has one config
-per task in [`configs/chunk_length`](configs/chunk_length).
+`--evaluation-seed` sets the episode and policy RNGs for standalone rollouts.
+It defaults to the training seed. The evaluation session records the effective
+seed in `metadata.json` and keeps the original training seed in `config.yaml`.
+The chunk-length ablations of the [latent](docs/chunk_length_ablation.md#reproduction) and
+[direct-action](docs/action_chunk_length_ablation.md#reproduction) CVAE have one config per
+task in [`configs/chunk_length`](configs/chunk_length) and
+[`configs/action_chunk_length`](configs/action_chunk_length).
 
 Resume creates a new session under the original run; evaluation writes outside
 it. Original metadata/metrics remain immutable. Checkpoint **v6** stores every
