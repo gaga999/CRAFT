@@ -17,16 +17,25 @@
 \newlength{\columnwidthposter}
 \setlength{\columnwidthposter}{\dimexpr(\textwidth-16mm)/2\relax}
 \newlength{\architectureheight}
-\setlength{\architectureheight}{259mm}
+\setlength{\architectureheight}{274mm}
 \definecolor{resultblue}{HTML}{DFEBFA}
-\newcommand{\resultpanel}[2]{%
+% Shared scale keeps the text size equal across the four result panels.
+\newcommand{\resultscale}{.80}
+% The optional argument goes between the panel title and the table or chart.
+\newcommand{\resultpanel}[3][]{%
   \par\nointerlineskip\noindent
-  \sbox{\headingtext}{\fontsize{38bp}{44bp}\selectfont\bfseries\color{ink}#2}%
+  \sbox{\headingtext}{\fontsize{38bp}{44bp}\selectfont\bfseries\color{ink}#3}%
   \colorbox{resultblue}{\makebox[\linewidth][c]{%
     \raisebox{\dimexpr(\dp\headingtext-\ht\headingtext)/2\relax}[10mm][10mm]{%
       \usebox{\headingtext}}}}%
-  \par\vspace{7mm}\nointerlineskip
-  \noindent\makebox[\linewidth][c]{\includegraphics[width=.945\linewidth]{#1}}\par}
+  \par\vspace{5mm}\nointerlineskip
+  #1%
+  \noindent\makebox[\linewidth][c]{\includegraphics[width=\resultscale\linewidth]{#2}}\par}
+\newcommand{\envimage}[2]{%
+  \begin{minipage}[t]{60mm}\centering
+    \includegraphics[width=36mm]{#1}\par\vspace{1mm}
+    {\fontsize{26bp}{30bp}\selectfont #2\par}
+  \end{minipage}}
 \newcommand{\posteremphasis}{\fontsize{38bp}{48bp}\selectfont}
 \newsavebox{\headingtext}
 \newcommand{\heading}[1]{%
@@ -36,7 +45,7 @@
   \colorbox{sectionblue}{\makebox[\linewidth][c]{%
     \raisebox{\dimexpr(\dp\headingtext-\ht\headingtext)/2\relax}[14mm][14mm]{%
       \usebox{\headingtext}}}}%
-  \par\vspace{12mm}}
+  \par\vspace{7mm}}
 % The zero-width rule sets a minimum row height while allowing longer text.
 \newcommand{\pair}[3][0mm]{%
   \par\noindent\rule[-#1]{0pt}{#1}%
@@ -48,6 +57,14 @@
     \raggedright\vspace{0pt}#3
   \end{minipage}%
   \par}
+
+% Flank the author block without shifting the centered title or the sections below.
+\AddToHookNext{shipout/foreground}{%
+  \put(61mm,-157mm){\includegraphics[width=78mm]{figures/emblem_1.png}}%
+  \put(697mm,-155mm){\includegraphics[width=88mm]{figures/project-page.pdf}}%
+  \put(697mm,-156mm){\makebox[88mm][c]{%
+    \fontsize{28bp}{32bp}\selectfont\bfseries\color{sectionblue}Project page}}%
+}
 
 \begin{document}
 \raggedright\color{ink}\fontsize{36bp}{45bp}\selectfont
@@ -77,6 +94,6 @@ for Action Chunk Generation \\ in Contrastive Reinforcement Learning\par}
 \input{sections/mechanical_analysis}
 % Lay out the tables as one row so the chart headings share a baseline.
 \pair{\overallpanel}{\puzzlepanel}
-\vspace{13mm}
+\vspace{8mm}
 \pair{\chunkpanel}{\sensitivitypanel}
 \end{document}

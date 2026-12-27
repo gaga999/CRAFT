@@ -3,13 +3,13 @@
 \documentclass{standalone}
 \usepackage{fontspec,booktabs,array}
 \setmainfont{Arial}
-% actor_experiment, docs/ablation_puzzle.md at 9fbd98b. Puzzle 3x3 Play, seed 4242.
+% actor_experiment, docs/ablation_puzzle.md at 7760a09. Puzzle 3x3 Play, seed 4242.
 % The critic ranks eight candidates. Reconstruction = extra encoder-decoder pass
 % on all candidates before ranking. The solver supplies a one-press subgoal.
-% Button rates describe unguided mean-chunk rollouts and omit the first press.
+% Button rates describe unguided best-of-8 rollouts and omit the first press.
 \begin{document}
 \begin{minipage}{380.5mm}
-\fontsize{34bp}{42bp}\selectfont
+\fontsize{34bp}{38bp}\selectfont
 \setlength{\tabcolsep}{0pt}
 \setlength{\heavyrulewidth}{2bp}
 \setlength{\lightrulewidth}{1.2bp}
@@ -18,18 +18,17 @@
 \renewcommand{\arraystretch}{1.05}
 \noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lwc{161bp}wc{233bp}@{}}
 \toprule
-\textbf{Best of 8 · Success (\%)} & \textbf{Action} & \textbf{Latent (ours)} \\
+\textbf{Best of 8 (\%)} & \textbf{Action} & \textbf{Latent (ours)} \\
+\midrule
+\textit{Success} & & \\
 Prior candidates & 14.0 & \textbf{36.4} \\
 Actor candidates & 40.4 & \textbf{84.8} \\
 Actor + extra encoder–decoder pass & 55.6 & \textbf{85.2} \\
+Actor + oracle subgoal & 72.8 & \textbf{82.8} \\
 \midrule
-\textbf{Mean chunk · Success (\%)} & & \\
-Actor chooses the next button & 33.6 & \textbf{73.2} \\
-Solver chooses the next button & \textbf{81.6} & 76.4 \\
-\midrule
-\textbf{Mean chunk · Actor’s presses (\%)} & & \\
-Presses on a shortest solution ↑ & 62.5 & \textbf{77.2} \\
-Repeated presses ↓ & 34.0 & \textbf{23.5} \\
+\textit{Actor’s presses} & & \\
+On a shortest solution ↑ & 68.4 & \textbf{82.9} \\
+Repeated ↓ & 19.9 & \textbf{15.9} \\
 \bottomrule
 \end{tabular*}
 \end{minipage}

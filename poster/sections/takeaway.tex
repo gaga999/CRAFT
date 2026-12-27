@@ -10,12 +10,12 @@
   \setlength{\parsep}{0pt}%
   \setlength{\itemsep}{4mm}%
 }
-\item \textcolor{sectionblue}{\textbf{Overall Success}} --- Latent ranked first in 15 of 16 environments.\\
-Including the Puzzle 3×3 Play rerun, it averaged 54.0\% success,\\
-compared with 42.4\% for Action and 33.9\% for CRL+AC.
-\item \textcolor{sectionblue}{\textbf{Replanning}} --- With 25-step chunks, Latent’s success rose from 31.4\% to 61.4\% when it replanned every five steps.
-\item \textcolor{sectionblue}{\textbf{Button Selection}} --- On Puzzle 3×3 Play, 77.2\% of Latent’s presses followed a shortest solution, compared with 62.5\% for Action.
-\item \textcolor{sectionblue}{\textbf{Adaptive KL}} --- Across three tasks, mean success varied less with adaptive KL targets (52.5–68.7\%) than with fixed α (21.6–65.2\%).
+\item \textcolor{sectionblue}{\textbf{Leveraging critic representations improves policy performance.}}\\
+Generating action chunks in the critic’s latent space improves average success from 42.4\% to 54.0\%, outperforming all baselines in 15~of~16~environments.
+\item \textcolor{sectionblue}{\textbf{Latent policies retain their advantage over longer horizons.}}\\
+Even when executing full 25-step action chunks, Latent doubles the success rate of Action (31.4\% vs.~15.7\%).
+\item \textcolor{sectionblue}{\textbf{The decoder lets the actor focus on what to do next.}}\\
+The actor selects a latent, and the shared decoder translates it into coordinated actions. On Puzzle 3×3 Play, revealing the next button lifts Action from 40.4\% to 72.8\% but barely changes Latent (84.8\% to 82.8\%), suggesting that Latent already chooses good next~steps.
 \end{list}
 \vspace{4mm}
 \endgroup
