@@ -4,7 +4,7 @@
  "pairs": {
   "cube_single_play": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/cube_single_play/snapshot-300000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning/cube_single_play/snapshot-300000.msgpack",
     "step": 300000,
     "chunk": 5,
     "variant": "raw:1:5",
@@ -153,7 +153,7 @@
   },
   "cube_single_noisy": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning_11/cube_single_noisy/baseline-20261222T150221Z-ee09e6cd/snapshot-50000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning_11/cube_single_noisy/baseline-20261222T150221Z-ee09e6cd/snapshot-50000.msgpack",
     "step": 50000,
     "chunk": 5,
     "variant": "raw:1:5",
@@ -302,7 +302,7 @@
   },
   "cube_double_play": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/cube_double_play/snapshot-450000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning/cube_double_play/snapshot-450000.msgpack",
     "step": 450000,
     "chunk": 5,
     "variant": "raw+sample:1:5",
@@ -451,7 +451,7 @@
   },
   "cube_double_noisy": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning_11/cube_double_noisy/oct-20261222T161342Z-913680dc/snapshot-250000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning_11/cube_double_noisy/oct-20261222T161342Z-913680dc/snapshot-250000.msgpack",
     "step": 250000,
     "chunk": 5,
     "variant": "raw:1:5",
@@ -600,7 +600,7 @@
   },
   "puzzle_3x3_play": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning_11/puzzle_3x3_play/baseline-20261222T151710Z-2aef2b3b/sessions/resume-20261222T161527Z-6ccff1c0/snapshot-200000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning_11/puzzle_3x3_play/baseline-20261222T151710Z-2aef2b3b/sessions/resume-20261222T161527Z-6ccff1c0/snapshot-200000.msgpack",
     "step": 200000,
     "chunk": 5,
     "variant": "raw:8:5",
@@ -615,7 +615,7 @@
     "rate_seed": 777
    },
    "latent": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/latent_reference/puzzle_3x3_play-20261225T144619Z-ab3c60b5/snapshot-300000.msgpack",
+    "checkpoint": "runs/latent_reference/puzzle_3x3_play-20261225T144619Z-ab3c60b5/snapshot-300000.msgpack",
     "step": 300000,
     "chunk": 5,
     "variant": "raw:8:5",
@@ -749,7 +749,7 @@
   },
   "puzzle_3x3_noisy": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/puzzle_3x3_noisy/snapshot-850000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning/puzzle_3x3_noisy/snapshot-850000.msgpack",
     "step": 850000,
     "chunk": 5,
     "variant": "raw+sample:1:5",
@@ -898,7 +898,7 @@
   },
   "puzzle_4x4_play": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/puzzle_4x4_play/snapshot-300000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning/puzzle_4x4_play/snapshot-300000.msgpack",
     "step": 300000,
     "chunk": 5,
     "variant": "raw:8:5",
@@ -1047,7 +1047,7 @@
   },
   "puzzle_4x4_noisy": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/puzzle_4x4_noisy/snapshot-150000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning/puzzle_4x4_noisy/snapshot-150000.msgpack",
     "step": 150000,
     "chunk": 5,
     "variant": "raw:8:5",
@@ -1196,7 +1196,7 @@
   },
   "scene_play": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning_11/scene_play/double-20261222T161808Z-afeec583/snapshot-100000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning_11/scene_play/double-20261222T161808Z-afeec583/snapshot-100000.msgpack",
     "step": 100000,
     "chunk": 5,
     "variant": "raw+sample:1:5",
@@ -1345,7 +1345,7 @@
   },
   "scene_noisy": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning_11/scene_noisy/oct-20261222T181657Z-a479fc55/sessions/resume-20261223T013101Z-a86fd5d5/snapshot-350000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning_11/scene_noisy/oct-20261222T181657Z-a479fc55/sessions/resume-20261223T013101Z-a86fd5d5/snapshot-350000.msgpack",
     "step": 350000,
     "chunk": 5,
     "variant": "raw+sample:1:5",
@@ -1494,7 +1494,7 @@
   },
   "cube_triple_play": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/cube_triple_play/snapshot-400000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning/cube_triple_play/snapshot-400000.msgpack",
     "step": 400000,
     "chunk": 5,
     "variant": "raw+sample:1:5",
@@ -1643,7 +1643,7 @@
   },
   "puzzle_4x6_play": {
    "action": {
-    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/puzzle_4x6_play/snapshot-500000.msgpack",
+    "checkpoint": "runs/cvae_action_tuning/puzzle_4x6_play/snapshot-500000.msgpack",
     "step": 500000,
     "chunk": 5,
     "variant": "raw:8:5",

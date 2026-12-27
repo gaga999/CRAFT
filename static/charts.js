@@ -1,7 +1,8 @@
-// Data sources: poster/tables/overall_performance.tex (poster branch, 81402b9)
+// Data sources: poster/tables/overall_performance.tex (main, 2ddc8f1)
 // Latent: docs/manipulation_analysis.md, seed 12345, except Puzzle 3×3 Play (84.8),
-// which is from docs/ablation_puzzle.md, seed 4242. Action: seed 777.
+// which is from docs/puzzle_3x3_play_ablation.md, seed 4242. Action: seed 777.
 // Chunk lengths: docs/action_chunk_length_ablation.md (main), averaged over eight tasks.
+// H = 5 averages RESULTS over the same eight, as in poster/figures/chunk_length.tex.
 const METHODS = [["CRL", "#c3cad4"], ["CRL+AC", "#8a94a3"], ["Action", "#d9702b"], ["Latent (ours)", "#2d5fb3"]];
 // Each row: CRL, CRL+AC, Action, Latent; Play then Noisy for each method.
 const RESULTS = {
@@ -10,7 +11,14 @@ const RESULTS = {
   "Puzzle 4×4": [58, 1, 62, 42, 80, 71.2, 76.8, 73.6], "Puzzle 4×5": [18, 4, 19, 16, 16.4, 17.6, 20, 20],
   "Puzzle 4×6": [16, 4, 15, 15, 26.4, 14.8, 29.6, 27.2], "Scene": [33, 17, 54, 30, 36.4, 20.8, 63.2, 47.2],
 };
-const CHUNKS = { "Replan every 5 actions": [[61.05, 75.75], [48.4, 61.35]], "Execute the whole chunk": [[56.2, 69.5], [15.7, 31.4]] };
+// Best of the seven methods in Table 1 of arXiv 2608.30640, per dataset: Play, then Noisy.
+const PUBLISHED = {
+  "Cube Single": [[81, "CRL+AC"], [99, "GCIQL"]], "Cube Double": [[40, "GCIQL"], [25, "CRL+AC"]],
+  "Cube Triple": [[12, "CRL"], [9, "GCIVL"]], "Puzzle 3×3": [[95, "GCIQL"], [94, "GCIQL"]],
+  "Puzzle 4×4": [[62, "CRL+AC"], [42, "CRL+AC"]], "Puzzle 4×5": [[19, "CRL+AC"], [19, "GCIQL, GCIVL"]],
+  "Puzzle 4×6": [[16, "CRL"], [18, "GCIQL"]], "Scene": [[54, "CRL+AC"], [30, "CRL+AC"]],
+};
+const CHUNKS = { "Replan every 5 actions": [[54.6, 73.25], [61.05, 75.75], [48.4, 61.35]], "Execute the whole chunk": [[54.6, 73.25], [56.2, 69.5], [15.7, 31.4]] };
 const f1 = v => (Math.round((v + 1e-9) * 10) / 10).toFixed(1);
 const svg = (w, h, label, body) => `<svg viewBox="0 0 ${w} ${h}" role="group" aria-label="${label}">${body}</svg>`;
 const mark = (tip, body) => `<g data-tip="${tip}" tabindex="0" role="img" aria-label="${tip}">${body}</g>`;
@@ -40,10 +48,10 @@ function barPanel(title, groups) {
   for (const v of [0, 25, 50, 75, 100]) s += `<path d="M36 ${y(v)}H470" stroke="#e4e9f0"/><text class="m" x="28" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
   groups.forEach((pair, g) => {
     pair.forEach((v, k) => {
-      const x = 84 + g * 210 + k * 64, h = 196 - y(v), c = METHODS[k + 2];
-      s += mark(`${title}, H = ${[10, 25][g]}, ${c[0]}: ${f1(v)}%`, `<path d="M${x} 196v${4 - h}q0 -4 4 -4h54q4 0 4 4v${h - 4}z" fill="${c[1]}"/>`) + `<text x="${x + 31}" y="${y(v) - 7}" text-anchor="middle">${f1(v)}</text>`;
+      const x = 50 + g * 145 + k * 60, h = 196 - y(v), c = METHODS[k + 2];
+      s += mark(`${title}, H = ${[5, 10, 25][g]}, ${c[0]}: ${f1(v)}%`, `<path d="M${x} 196v${4 - h}q0 -4 4 -4h48q4 0 4 4v${h - 4}z" fill="${c[1]}"/>`) + `<text x="${x + 28}" y="${y(v) - 7}" text-anchor="middle">${f1(v)}</text>`;
     });
-    s += `<text class="m" x="${147 + g * 210}" y="216" text-anchor="middle">H = ${[10, 25][g]}</text>`;
+    s += `<text class="m" x="${108 + g * 145}" y="216" text-anchor="middle">H = ${[5, 10, 25][g]}</text>`;
   });
   return svg(480, 222, title, s);
 }
@@ -57,12 +65,16 @@ const drawDots = () => {
 drawDots();
 document.querySelector("#bars").innerHTML = Object.entries(CHUNKS).map(([t, g]) => barPanel(t, g)).join("");
 
-const rows = Object.entries(RESULTS), mean = i => rows.reduce((a, [, r]) => a + r[i], 0) / rows.length;
-const cells = r => r.map((v, i) => {
+// The full table adds the best published score, with its method, after CRL+AC.
+const COLUMNS = ["CRL", "CRL+AC", "Best published", "Action", "Latent (ours)"];
+const rows = Object.entries(RESULTS).map(([n, r]) => [n, [...r.slice(0, 4), ...PUBLISHED[n].map(p => p[0]), ...r.slice(4)], PUBLISHED[n].map(p => p[1])]);
+const mean = i => rows.reduce((a, [, r]) => a + r[i], 0) / rows.length;
+const cells = (r, names) => r.map((v, i) => {
   const rank = [...new Set(r.filter((_, j) => j % 2 === i % 2))].sort((a, b) => b - a).indexOf(v);
-  return `<td>${rank === 0 ? `<strong>${f1(v)}</strong>` : rank === 1 ? `<u>${f1(v)}</u>` : f1(v)}</td>`;
+  const score = rank === 0 ? `<strong>${f1(v)}</strong>` : rank === 1 ? `<u>${f1(v)}</u>` : f1(v);
+  return `<td>${score}${names && (i === 4 || i === 5) ? `<small class="method">${names[i - 4]}</small>` : ""}</td>`;
 }).join("");
-document.querySelector("#full").innerHTML = `<thead><tr><th></th>${METHODS.map(m => `<th colspan="2">${m[0]}</th>`).join("")}</tr><tr><th>Success (%) ↑</th>${"<th>Play</th><th>Noisy</th>".repeat(4)}</tr></thead><tbody>${rows.map(([n, r]) => `<tr><td>${n}</td>${cells(r)}</tr>`).join("")}<tr class="sum"><td>Mean</td>${cells([...Array(8).keys()].map(mean))}</tr></tbody>`;
+document.querySelector("#full").innerHTML = `<thead><tr><th></th>${COLUMNS.map(c => `<th colspan="2">${c}</th>`).join("")}</tr><tr><th>Success (%) ↑</th>${"<th>Play</th><th>Noisy</th>".repeat(COLUMNS.length)}</tr></thead><tbody>${rows.map(([n, r, names]) => `<tr><td>${n}</td>${cells(r, names)}</tr>`).join("")}<tr class="sum"><td>Mean</td>${cells([...Array(10).keys()].map(mean))}</tr></tbody>`;
 
 const tip = document.querySelector("#tip");
 const show = (el, x, y) => { tip.textContent = el.dataset.tip; tip.style.display = "block"; tip.style.left = Math.max(8, Math.min(x + 12, innerWidth - tip.offsetWidth - 8)) + "px"; tip.style.top = Math.max(8, y - tip.offsetHeight - 10) + "px"; };

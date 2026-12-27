@@ -29,7 +29,7 @@ from craft.utils.random import make_random_engines
 SEED, EPISODES = 12345, 50
 RATES = json.loads(Path(__file__).with_name("rates.json").read_text())
 # file, weights[+sample]:candidates:execution_length
-T7, T11 = "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/", "/tmp2/hehe/CRAFT/runs/cvae_action_tuning_11/"
+T7, T11 = "runs/cvae_action_tuning/", "runs/cvae_action_tuning_11/"
 ACTION = {
     "cube_single_play": (T7 + "cube_single_play/snapshot-300000.msgpack", "raw:1:5"),
     "cube_single_noisy": (T11 + "cube_single_noisy/baseline-20261222T150221Z-ee09e6cd/snapshot-50000.msgpack", "raw:1:5"),
@@ -46,8 +46,8 @@ ACTION = {
 }
 LATENT = {name: (f"runs/best/{name}/checkpoint.msgpack", json.loads(Path(f"runs/best/{name}/result.json").read_text())["variant"])
           for name in ACTION}
-# The 84.8% model of docs/ablation_puzzle.md.
-LATENT["puzzle_3x3_play"] = ("/tmp2/hehe/CRAFT/runs/latent_reference/puzzle_3x3_play-20261225T144619Z-ab3c60b5/snapshot-300000.msgpack", "raw:8:5")
+# The 84.8% model of docs/puzzle_3x3_play_ablation.md.
+LATENT["puzzle_3x3_play"] = ("runs/latent_reference/puzzle_3x3_play-20261225T144619Z-ab3c60b5/snapshot-300000.msgpack", "raw:8:5")
 ACTORS = {"action": ACTION, "latent": LATENT}
 HERO = {"cube_single": 2, "cube_double": 2, "scene": 1, "puzzle_4x4": 4}
 
