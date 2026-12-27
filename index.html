@@ -15,8 +15,15 @@
   <h1>Leveraging Critic Representations for Action Chunk Generation in Contrastive Reinforcement Learning</h1>
   <p class="authors"><span>Jie-Yuan Cheng<sup>1</sup>,</span> <span>Si-Xian Hsu<sup>2</sup>,</span> <span>Wen-Ai Ho<sup>2</sup>,</span> <span>Yi-An Wang<sup>1</sup>,</span> <span>Yu-Hung Cheng<sup>1</sup></span></p>
   <p class="affil"><sup>1</sup>Computer Science and Information Engineering, <sup>2</sup>Electrical Engineering, National Taiwan University<br>Authors are listed alphabetically by given name.</p>
-  <nav class="links" aria-label="Resources"><a href="https://github.com/gaga999/CRAFT">Code</a><a href="#background">Background</a><a href="#compare">Videos</a><a href="#results">Results</a><a href="#data">Data</a><a href="https://github.com/gaga999/CRAFT/blob/main/poster/poster.pdf">Poster</a><span>Report (coming soon)</span></nav>
+  <div class="resources"><a href="https://github.com/gaga999/CRAFT">Code</a> · <a href="https://github.com/gaga999/CRAFT/blob/main/poster/poster.pdf">Poster</a> · <span>Report (coming soon)</span></div>
+  <nav class="links" aria-label="On this page"><a href="#method">Method</a><a href="#compare">Compare actors</a><a href="#results">Results</a><a href="#data">Data</a></nav>
   <p class="tldr"><strong>In short:</strong> contrastive RL can learn a good critic from action chunks, but turning it into a good policy is hard. We let the actor <strong>generate chunks in the critic’s own latent space</strong>, and success rises on most tasks.</p>
+  <figure class="duel featured">
+    <h2>Puzzle 3×3 Play</h2>
+    <div class="duel-head"><strong>Action</strong><strong>Latent (ours)</strong></div>
+    <div class="shot wide"><video src="static/videos/pairs/puzzle_3x3_play_5.mp4" poster="static/videos/pairs/puzzle_3x3_play_5.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Puzzle 3×3 Play, task 5, Action on the left and Latent on the right"></video><button type="button" class="toggle" aria-label="Pause comparison video">❚❚</button></div>
+    <figcaption class="duel-foot"><img src="static/videos/pairs/puzzle_3x3_play_5_goal.jpg" alt="Target button pattern" width="90" height="90"><div><strong>Same starting board, same goal</strong>Watch how each press changes the board. In this episode (3× speed), Action ends with 5 of 9 buttons correct. Latent matches all 9. Across the five tasks, success averages <b>41.6% for Action</b> and <b>84.8% for Latent</b>.</div></figcaption>
+  </figure>
   <div class="stats">
     <div><b>54.0%</b><span>mean success over 16 datasets, against 42.4% for Action, which outputs actions directly</span></div>
     <div><b>15 of 16</b><span>datasets where Latent is best among the four methods we compare</span></div>
@@ -72,14 +79,13 @@
     <li><h3>Learn what is plausible</h3>A prior learns which latents the data contains for each state and goal.</li>
     <li><h3>Improve the actor</h3>The critic scores the decoded chunk. A KL penalty keeps the actor near the prior.</li>
   </ol>
-  <details><summary>Show the full architecture</summary>
+  <h3 class="sub">Architecture</h3>
   <figure class="arch" style="margin-inline:0"><a href="static/images/architecture.png"><img src="static/images/architecture.png" width="2400" height="1046" alt="Architecture. Left: goal encoder, posterior encoder, critic, decoder and prior are trained on data. Right: the actor outputs a latent, the shared decoder produces a chunk, and the shared posterior encoder re-encodes it for the critic. Below: the critic score, its optimum, the CRL loss, the actor loss and the adaptive α loss."></a>
-  <figcaption>Left: representation learning. Right: policy learning. Dashed arrows are losses.</figcaption></figure>
-  </details>
+  <figcaption>Left: the critic uses the posterior mean to score future goals, while the decoder reconstructs action chunks from posterior samples. Right: the same decoder turns actor samples into new action chunks. Dashed arrows indicate losses.</figcaption></figure>
 </section>
 
 <section id="compare">
-  <h2>Same start, same goal, two actors</h2>
+  <h2>Action and Latent Actor attempting the same task</h2>
   <p>Pick a task and watch both. Both actors play the same episode, using the checkpoints of the main results. On the two harder environments, both often finish only part of a task.</p>
   <div class="picker" id="picker"></div>
   <figure class="duel" id="duel-figure">
@@ -92,9 +98,9 @@
 
 <section id="results">
   <h2>Higher success on most manipulation tasks</h2>
-  <p>We test eight <a href="https://seohong.me/projects/ogbench/">OGBench</a> tasks, each with a <em>Play</em> and a <em>Noisy</em> dataset. The largest gain is on Puzzle 3×3 Play, from 41.6% to 84.8%. Action wins on Puzzle 4×4 Play.</p>
+  <p>We test eight <a href="https://seohong.me/projects/ogbench/">OGBench</a> tasks, each with a <em>Play</em> and a <em>Noisy</em> dataset. The largest gain is on Puzzle 3×3 Play, from 41.6% to 84.8%. </p>
   <div class="legend"><span style="--c:#2d5fb3">Latent (ours), mean 54.0%</span><span style="--c:#d9702b">Action, 42.4%</span><span class="base" style="--c:#8a94a3">CRL+AC, 33.9%</span><span class="base" style="--c:#c3cad4">CRL, 26.7%</span></div>
-  <label class="switch"><input type="checkbox" id="baselines"> Show published baselines</label>
+  <label class="switch"><input type="checkbox" id="baselines"> Show published baselines</label> <small>(<a href="https://arxiv.org/pdf/2608.30640">Korniak et al., 2026</a>)</small>
   <div class="chart panels" id="dots"></div>
   <h3 class="sub">Mean by task family</h3>
   <div class="scroll" tabindex="0" role="region" aria-label="Mean success by task family"><table class=""><thead><tr><th>Success (%) ↑</th><th>CRL</th><th>CRL+AC</th><th>Action</th><th>Latent (ours)</th></tr></thead><tbody><tr><td>Cube <small>(6 datasets)</small></td><td>35.5</td><td>35.5</td><td>43.5</td><td><strong>53.5</strong></td></tr><tr><td>Puzzle <small>(8 datasets)</small></td><td>20.5</td><td>30.8</td><td>45.0</td><td><strong>54.0</strong></td></tr><tr><td>Scene <small>(2 datasets)</small></td><td>25.0</td><td>42.0</td><td>28.6</td><td><strong>55.2</strong></td></tr><tr><td>All <small>(16 datasets)</small></td><td>26.7</td><td>33.9</td><td>42.4</td><td><strong>54.0</strong></td></tr></tbody></table></div>
@@ -112,6 +118,9 @@
       <table><thead><tr><th>Actions generated</th><th>Action</th><th>Latent</th></tr></thead><tbody><tr><td>5</td><td>54.6</td><td><strong>73.3</strong></td></tr><tr><td>10</td><td>61.1</td><td><strong>75.8</strong></td></tr><tr><td>25</td><td>48.4</td><td><strong>61.4</strong></td></tr></tbody></table></div>
   </div>
   <p class="note">Left: the critic picks the best of 8 candidates, as in the main results. Action’s 41.6% is the main result, and the other scores use seed 4242. Middle: 16 datasets, all with the KL targets chosen for Latent. Tuning them for Action gives the 42.4% above. Latent also had later tuning of other settings on some datasets. Right: eight datasets, without Puzzle 4×4.</p>
+  <h3 class="sub" id="actor-bc">Actor output and behavior cloning target</h3>
+  <p>Each row fixes what the actor produces. Each column fixes what it learns to imitate: a recorded action chunk or its encoded latent. With a latent output, changing the target from actions to latents raises success from 40.0% to 78.4%. With an action output, the same change lowers success from 41.6% to 30.0%.</p>
+  <div class="scroll" tabindex="0" role="region" aria-labelledby="actor-bc"><table><caption>Success rate (%) by actor output and cloning target</caption><thead><tr><th scope="col">Actor output</th><th scope="col">BC target (Action)</th><th scope="col">BC target (Latent)</th></tr></thead><tbody><tr><th scope="row">Action</th><td>41.6</td><td>30.0</td></tr><tr><th scope="row">Latent</th><td>40.0</td><td><strong>78.4</strong></td></tr></tbody></table></div>
 </section>
 
 <section id="limitations">
