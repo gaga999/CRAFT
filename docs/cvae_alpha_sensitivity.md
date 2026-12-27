@@ -121,6 +121,7 @@ The diagnostics below come from observational logging on the shared-critic runs 
 - **Latent CVAE default:** Use `target_kl ∈ [0.05, 0.15]` with an explicit `max_alpha` cap to avoid both loose-end seed variance and KL-floor blowup.
 - **If using Direct-Action:** Avoid adaptive `target_kl` unless `action_prior` overfitting is controlled; tune fixed $\alpha$ narrowly per task (`~0.1–0.3` manipulation, `~1.0` `antmaze`) and evaluate with deterministic `mean/1`.
 - **W&B Part-1 evidence (`LACRL/craft`, group `cvae-latent-alpha-20261224`):** [summary run](https://forge.coreweave.com/wandb/LACRL/craft/runs/cvae-latent-alpha-20261224-summary) (17 multi-head runs, 102 heads, `resolved_config.yaml`, `paired_eval/*`). Digitized CRL+AC Fig. 14 table: [crl_ac_alpha_fig14.csv](data/crl_ac_alpha_fig14.csv) ([read_crl_ac_alpha.py](../scripts/read_crl_ac_alpha.py)).
+- **W&B Part-2 evidence (`LACRL/craft`, group `cvae-latent-vs-action-20261227`):** [summary run](https://forge.coreweave.com/wandb/LACRL/craft/runs/cvae-latent-vs-action-20261227-summary) (12 dual-space multi-head runs: 6 Stage-1 + 6 Stage-2, 229 heads, `resolved_config.yaml`, `paired_eval/*`, curated tables & figures).
 
 ```bash
 # Paired multi-head evaluation (auto-detects execution_length & single/dual space):
