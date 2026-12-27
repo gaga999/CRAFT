@@ -142,7 +142,7 @@ and its path, SHA-256, modules and step are recorded in `metadata.json`.
 ## Actor-output ablation
 
 Pair each latent CVAE in `configs/experiment` with the same filename in
-[`configs/cvae_action`](configs/cvae_action). These seven pairs share data,
+[`configs/cvae_action`](configs/cvae_action). These 18 pairs share data,
 training budgets, per-dimension KL targets and evaluation settings.
 Eight latent configs (noisy double cube, scene, 3x3 play and several larger puzzles) were
 retuned after these pairs were run, so those pairs now also differ in budget or goal options. The
@@ -155,7 +155,7 @@ so training capacity also changes. Ranking multiple candidates uses the critic.
 .venv/bin/python scripts/train.py --config configs/experiment/puzzle_3x3_noisy.yaml
 .venv/bin/python scripts/train.py --config configs/cvae_action/puzzle_3x3_noisy.yaml
 
-# Validate the seven direct-action runs. Remove --dry-run to train.
+# Validate the 18 direct-action runs. Remove --dry-run to train.
 .venv/bin/python scripts/run_output_action.py --method cvae --gpus 0,1 --dry-run
 ```
 
@@ -169,7 +169,8 @@ MSE, score gain, `actor/kl_train` and `balance/q_to_kl_val`. See
 The [selected direct-action configs](configs/cvae_action_tuned) keep the 1M
 schedule used in the separate tuning study. Use the `--steps` value in each
 file's header to reproduce its selected checkpoint. See the
-[fresh scores and reproduction commands](docs/cvae_action_tuning.md).
+[fresh scores and reproduction commands](docs/cvae_action_tuning.md) and the
+[Puzzle 3×3 Play ablations](docs/ablation_puzzle.md).
 Chunks of 10, 25 and 50 actions are compared in the
 [chunk-length ablation](docs/action_chunk_length_ablation.md), with one config
 per task in [`configs/action_chunk_length`](configs/action_chunk_length).

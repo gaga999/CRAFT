@@ -11,9 +11,10 @@ is retrained.
 | Small action | 256 × 3 | 0.25 | 250k |
 
 All models use training seed 0. The action checkpoints are the ones selected in the
-[tuning report](cvae_action_tuning.md). The latent model was retrained from its
-[config](../configs/experiment/puzzle_3x3_play.yaml), so it is not the model behind
-the 78.4% in that report. Every score is the success rate in percent over 250
+[tuning report](cvae_action_tuning.md). The latent model uses the
+[earlier latent config](https://github.com/gaga999/CRAFT/blob/9545701/configs/experiment/puzzle_3x3_play.yaml),
+which shares its training options with the action models. It is not the retuned
+latent model behind the 97.2% in that report. Every score is the success rate in percent over 250
 episodes, 50 for each of the five tasks, with evaluation seed 4242. The binomial
 standard error is at most 3.2 points. The report uses evaluation seed 777, which
 explains small differences from its 41.6% (action) and 39.6% (small action).

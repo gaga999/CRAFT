@@ -30,7 +30,7 @@ actor plus decoder. All three use the checkpoint that scored best in selection.
 
 Values are percentages with one standard error over 250 episodes for action
 policies. Gain and gap are percentage points relative to untuned action and latent,
-respectively. Latent is the [current result on `main`](https://github.com/gaga999/CRAFT/blob/28164c0/docs/manipulation_analysis.md),
+respectively. Latent is the [current result](manipulation_analysis.md),
 also over 250 episodes but with evaluation seed 12345, which selected it. Target KL
 shows the initial and tuned values when they differ. Target KL and step describe
 tuned action, and each environment links to its config.
@@ -85,7 +85,8 @@ These runs used training seed 0 and actor learning rate 0.0003. Sampling error
 does not capture training-seed variability. Search budgets and selected steps
 differ. Both the actor and the learned prior change with the output space,
 including the prior's training objective. The comparison cannot isolate the
-causal effect of the output space. Latent uses its current configs on `main`.
+causal effect of the output space. Latent uses its
+[current configs](../configs/experiment).
 
 ## Tuning details
 
