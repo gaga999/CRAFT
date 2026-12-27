@@ -236,20 +236,39 @@ Attempts that did not lead to a locked result (tuning seed only):
 
 ## Reproduction
 
-Write one line per run in a jobs file, for example Scene Play H = 10:
-
-```text
-a configs/cvae_action_tuned/scene_play.yaml agent.chunk_length=10 agent.mixed_precision=true agent.decoder_batch_size=512 evaluation.execution_length=5 agent.policy_ema=0.999 agent.kl_reference=prior_ema agent.critic_goal_noise=1.0 agent.policy_goal_noise=1.0 agent.goal_noise_spread=1.0 agent.kl_reference_std=0.5 agent.kl_weight=0.3 agent.target_kl=0.8 data.discount=0.97
-```
+[`configs/action_chunk_length`](../configs/action_chunk_length) has one file per task
+with the full H = 10 settings and the task's evaluation mode. Train to the step in
+the table, then evaluate the final checkpoint. For Scene Play:
 
 ```bash
-XLA_PYTHON_CLIENT_PREALLOCATE=false .venv/bin/python scripts/sweep.py scene.jobs \
-  --out runs/scene_h10 --steps 200000 --eval-interval 50000
-JAX_PLATFORMS=cpu .venv/bin/python scripts/evaluate_snapshots.py runs/scene_h10 \
-  --episodes 50 --seed 777 --keep --once --variants ema+sample:1:5,ema+sample:1:10
+# Train. H = 10 needs no override; for H = 25 add agent.chunk_length=25 and the table's extras.
+uv run --extra cuda craft --config configs/action_chunk_length/scene_play.yaml --steps 150000
+
+# Evaluate the printed session directory. Only h changes.
+RUN=runs/action_chunk_length/scene_play-<timestamp>-<id>
+uv run python scripts/evaluate.py --config $RUN/config.yaml \
+  --restore $RUN/checkpoint.msgpack --evaluation-seed 777 evaluation.execution_length=10
 ```
 
-A variant reads `weights[+sample]:candidates:h`. Every run used
-`mixed_precision=true` and `decoder_batch_size=512`. The
-locked checkpoints, settings and scores are in `runs/final_act_hz` (untracked; start
-with its `README.md`). Tuning runs are in `runs/act_hz`.
+| Config | H = 10 `--steps` | H = 25 `--steps` | Extra overrides at H = 25 |
+|---|---:|---:|---|
+| `cube_single_play` | 100000 | 200000 | `agent.kl_reference=prior_ema agent.prior_learning_rate=1e-4 agent.actor_learning_rate=1e-4` |
+| `cube_single_noisy` | 125000 | 75000 | `agent.kl_reference=prior_ema agent.target_kl=0.04 evaluation.weights=ema` |
+| `cube_double_play` | 300000 | 200000 | none |
+| `cube_double_noisy` | 250000 | 150000 | `agent.target_kl=0.2` |
+| `scene_play` | 150000 | 150000 | none |
+| `scene_noisy` | 100000 | 50000 | `agent.target_kl=0.2 evaluation.weights=ema` |
+| `puzzle_3x3_play` | 200000 | 250000 | `agent.kl_reference=prior_ema` |
+| `puzzle_3x3_noisy` | 400000 | 150000 | none |
+| `puzzle_4x4_play` | 300000 | 200000 | `agent.target_kl=0.3` |
+| `puzzle_4x4_noisy` | 250000 | 300000 | `agent.target_kl=0.3 evaluation.weights=ema` |
+
+For H = 50 on Cube Single, set `agent.chunk_length=50` and use the H = 25 row. Cube
+Single Play also needs `evaluation.weights=ema`. `evaluation.weights` selects the
+averaged (`ema`) or current (`raw`) weights; the saved run config keeps it.
+
+Expect similar, not identical, scores. The published runs were trained with
+`scripts/sweep.py` and scored with `scripts/evaluate_snapshots.py`. These apply the
+same update and episode seeds, but batch runs and environments, so rounding and the
+policy's sampling noise differ. The locked checkpoints and scores are in
+`runs/final_act_hz` (untracked).

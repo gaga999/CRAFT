@@ -184,6 +184,9 @@ class EvaluationConfig:
     latent: str = "mean"
     # cvae only: execute the best of this many latents under the critic.
     candidates: int = 1
+    # cvae only: `ema` evaluates the averaged weights when agent.policy_ema is set,
+    # `raw` always the current ones.
+    weights: str = "ema"
 
 
 @dataclass
@@ -388,7 +391,12 @@ LEGACY_DATA_DEFAULTS = {
     "actor_near_discount": 0.98,
     "goal_neighbor_steps": 0,
 }
-LEGACY_EVALUATION_DEFAULTS = {"policy": "actor", "latent": "mean", "candidates": 1}
+LEGACY_EVALUATION_DEFAULTS = {
+    "policy": "actor",
+    "latent": "mean",
+    "candidates": 1,
+    "weights": "ema",
+}
 
 
 def upgrade_saved_config(config):
@@ -510,13 +518,16 @@ def validate_config(config):
         raise ValueError(
             "evaluation.policy must be actor|prior and evaluation.latent mean|sample"
         )
+    if evaluation["weights"] not in ("ema", "raw"):
+        raise ValueError("evaluation.weights must be ema|raw")
     if config["agent"]["method"] == "craft" and (
         evaluation["policy"],
         evaluation["latent"],
         evaluation["candidates"],
-    ) != ("actor", "mean", 1):
+        evaluation["weights"],
+    ) != ("actor", "mean", 1, "ema"):
         raise ValueError(
-            "CRAFT has only a deterministic actor; evaluation.policy/latent/candidates apply to method=cvae"
+            "CRAFT has only a deterministic actor; evaluation.policy/latent/candidates/weights apply to method=cvae"
         )
     tasks = config["evaluation"]["task_ids"]
     for task in tasks:

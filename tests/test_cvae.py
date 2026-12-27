@@ -416,6 +416,11 @@ class CVAEAgentTests(unittest.TestCase):
         self.assertFalse(
             np.allclose(agent.policy()(s, goals), plain.policy()(s, goals))
         )
+        np.testing.assert_array_equal(
+            agent.policy(weights="raw")(s, goals), plain.policy()(s, goals)
+        )
+        with self.assertRaisesRegex(ValueError, "weights"):
+            agent.policy(weights="mean")
         self.assertFalse(equal(pure_state(agent.ema["actor"]), pure_state(agent.actor)))
 
     def test_averaged_prior_as_kl_reference(self):
@@ -578,6 +583,16 @@ class CVAEConfigTests(unittest.TestCase):
                     del new["agent"][field], old["agent"][field]
                 self.assertNotEqual(new.pop("output_dir"), old.pop("output_dir"))
                 self.assertEqual(old, new)
+
+    def test_chunk_length_configs_accept_every_length(self):
+        paths = sorted(Path("configs/action_chunk_length").glob("*.yaml"))
+        self.assertEqual(len(paths), 10)
+        for path in paths:
+            with self.subTest(name=path.stem):
+                self.assertEqual(load_config(path)["agent"]["chunk_length"], 10)
+                load_config(path, ["agent.chunk_length=25", "evaluation.weights=raw"])
+        with self.assertRaisesRegex(ValueError, "weights"):
+            load_config(path, ["evaluation.weights=mean"])
 
     def test_legacy_cvae_restore_defaults_to_latent(self):
         saved = load_config(SMOKE)

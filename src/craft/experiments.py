@@ -254,8 +254,11 @@ def run_experiment(
 
         def evaluation_metrics():
             options = dict(config["evaluation"])
-            selection = [options.pop(k) for k in ("policy", "latent", "candidates")]
-            policy = agent.policy(*selection)
+            selection = {
+                {"policy": "source"}.get(k, k): options.pop(k)
+                for k in ("policy", "latent", "candidates", "weights")
+            }
+            policy = agent.policy(**selection)
             return evaluate_rollouts(policy, env, engine=evaluation_engine, **options)
 
         if evaluate:

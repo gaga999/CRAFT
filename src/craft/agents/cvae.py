@@ -362,23 +362,25 @@ class CVAEAgent(FiniteUpdates, nnx.Module):
 
     # Inference and diagnostics ---------------------------------------------
 
-    def policy(self, source="actor", latent="mean", candidates=1):
+    def policy(self, source="actor", latent="mean", candidates=1, weights="ema"):
         """Snapshot of current weights as `(observations, goals, key) -> chunk`.
 
         `source`: the guided actor or the BC prior. `latent`: the Gaussian
         mean (deterministic; `key` unused) or a sample drawn with `key`.
         `candidates` > 1 adds sampled candidates to the chosen one and executes
-        the chunk with the highest guidance score. Reads the averaged weights
-        when `policy_ema` is set.
+        the chunk with the highest guidance score. `weights`: `ema` reads the
+        averaged weights when `policy_ema` is set, `raw` always the current ones.
         Create a new policy after further updates.
         """
         if source not in ("actor", "prior") or latent not in ("mean", "sample"):
             raise ValueError("policy source must be actor|prior, latent mean|sample")
         if type(candidates) is not int or candidates < 1:
             raise ValueError("candidates must be an integer >= 1")
+        if weights not in ("ema", "raw"):
+            raise ValueError("weights must be ema|raw")
         modules = (
             self.ema
-            if self.policy_ema
+            if self.policy_ema and weights == "ema"
             else {name: getattr(self, name) for name in EMA_MODULES}
         )
         rep_graph, rep_state = nnx.split(modules["representation"])

@@ -128,6 +128,7 @@ def options(name, setting):
             "policy": "actor",
             "latent": mode,
             "candidates": count,
+            "weights": "ema",
             "task_ids": [],
         }
     ):
