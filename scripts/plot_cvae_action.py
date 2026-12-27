@@ -167,19 +167,19 @@ def comparison(folder):
     fig.text(
         0.05,
         1 - 0.65 / height,
-        "CVAE direct action vs. historical latent",
+        "CVAE direct action vs. latent",
         size=21,
         weight="bold",
     )
     fig.text(
         0.05,
         1 - 1.05 / height,
-        "Fresh success  ·  250 episodes per environment  ·  Seed 777  ·  Action bars show ±1 episode SE",
+        "Success over 250 episodes per environment  ·  Evaluation seed 777 for action, 12345 for latent  ·  Action bars show ±1 episode SE",
         size=12,
         color=GRAY,
     )
     series = [
-        ("latent", "Historical latent", INK, "D"),
+        ("latent", "Latent", INK, "D"),
         ("baseline", "Untuned action", COLORS["baseline"], "o"),
         ("small", "Untuned small action", COLORS["double"], "s"),
         ("tuned", "Tuned action", COLORS["half"], "o"),
