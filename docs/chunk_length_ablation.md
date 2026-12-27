@@ -186,6 +186,57 @@ These runs were never close enough to the shipped results to justify held-out ev
 - **Replanning matters more than chunk length.** Executing a whole long chunk open loop (h = 25 or 50) always cost a lot. cube-single-play H = 25 kept 94.4 at h = 25; elsewhere h = 25 gave 10–22. The decoder's validation reconstruction error grows with H (at H = 50 it was 3 times the training error), so the late actions of a chunk generalize poorly.
 - **Puzzle tasks prefer short execution.** On puzzle-4x4-play and puzzle-3x3-noisy, H = 10 matches H = 5 only when replanning every 5 steps. Executing 10 steps loses about 20–30 points. puzzle-3x3-noisy H = 25 never passed 43% in about 15 configurations; usually only the easiest task was solved. puzzle-4x4-noisy H = 10 also stayed far below H = 5. Button-press sequences there need precise, frequent feedback.
 
+## Reproduction
+
+[`configs/chunk_length`](../configs/chunk_length) has one file per task with the full
+H = 10 settings and the task's evaluation mode. Train to the step in the table, then
+evaluate the final checkpoint. For Scene Play:
+
+```bash
+# Train. H = 10 needs no override; for H = 25 add agent.chunk_length=25 and the table's extras.
+uv run --extra cuda craft --config configs/chunk_length/scene_play.yaml --steps 300000
+
+# Evaluate the printed session directory. Only h changes.
+RUN=runs/chunk_length/scene_play-<timestamp>-<id>
+uv run python scripts/evaluate.py --config $RUN/config.yaml \
+  --restore $RUN/checkpoint.msgpack --evaluation-seed 12345 evaluation.execution_length=10
+```
+
+Each row is the held-out checkpoint with the best mean of h = 5 and h = 10, so its step can
+differ from the table step count above. Expected scores read h = 5 / 10 / 25.
+
+| Config | H | `--steps` | Extra overrides | Expected |
+| --- | ---: | ---: | --- | --- |
+| `cube_single_play` | 10 | 200000 | none | 98.8 / 99.2 |
+| | 25 | 200000 | none | 99.2 / 100.0 / 94.4 |
+| `cube_single_noisy` | 10 | 300000 | none | 100.0 / 99.2 |
+| | 25 | 300000 | `agent.kl_weight=0.03 agent.target_kl=0.04` | 100.0 / 98.0 / 37.2 |
+| `cube_double_play` | 10 | 200000 | none | 57.6 / 57.2 |
+| | 25 | 320000 | `agent.target_kl=0.03` | 43.6 / 57.6 / 21.6 |
+| `cube_double_noisy` | 10 | 150000 | none | 54.4 / 38.8 |
+| | 25 | 100000 | `agent.target_kl=0.02` | 31.6 / 27.2 / 10.8 |
+| `scene_play` | 10 | 300000 | none | 71.6 / 70.0 |
+| | 25 | 300000 | `agent.target_kl=0.06` | 66.0 / 59.6 / 15.2 |
+| `scene_noisy` | 10 | 100000 | none | 55.2 / 54.4 |
+| | 25 | 200000 | none | 37.2 / 43.2 / 25.6 |
+| `puzzle_3x3_play` | 10 | 100000 | none | 90.4 / 85.6 |
+| | 25 | 100000 | `agent.kl_weight=2.0` | 88.8 / 79.6 / 29.6 |
+| `puzzle_3x3_noisy` | 10 | 320000 | none | 97.6 / 66.0 |
+| | 25 | 100000 | `agent.kl_weight=0.01 agent.target_kl=0.5` | 0.0 / 47.2 / 4.0 (failed) |
+| `puzzle_4x4_play` | 10 | 650000 | none | 76.4 / 58.8 |
+| `puzzle_4x4_noisy` | 10 | 200000 | none | 32.0 / 24.0 |
+
+- H = 50 on Cube Single Play: `--steps 200000 agent.chunk_length=50`, expected
+  92.0 / 99.2 / 50.0 / 33.2.
+- To execute a whole 25-step chunk on Cube Single Noisy, use `agent.kl_weight=1.0` and
+  `agent.target_kl=0.04`: 93.2 / 97.6 / 91.2.
+
+Expect similar, not identical, scores. The published runs were trained with
+`scripts/sweep.py`, some of them resumed, and scored with
+`scripts/evaluate_snapshots.py`. These apply the same update and episode seeds, but batch
+runs and environments, so rounding and the policy's sampling noise differ. The rows were
+also picked by these same scores, which makes them slightly optimistic.
+
 ## Limitations
 
 - **One seed.** Differences under about 10 points are within the run-to-run spread seen between snapshots (for example, cube-double-play H = 5 reruns span 42–55).

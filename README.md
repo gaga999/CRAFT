@@ -309,6 +309,10 @@ uv run python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
   --restore "$RUN_DIR/checkpoint.msgpack" evaluation.episodes=20
 ```
 
+`--evaluation-seed` sets the episode and policy RNGs for standalone evaluation.
+The [chunk-length ablation](docs/chunk_length_ablation.md#reproduction) has one config
+per task in [`configs/chunk_length`](configs/chunk_length).
+
 Resume creates a new session under the original run; evaluation writes outside
 it. Original metadata/metrics remain immutable. Checkpoint **v6** stores every
 agent module and optimizer (CVAE: also prior, alpha and the actor-copied flag),

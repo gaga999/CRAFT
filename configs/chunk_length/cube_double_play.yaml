@@ -1,0 +1,100 @@
+# H = 10 settings; train with --steps 200000. Other lengths need the overrides in
+# docs/chunk_length_ablation.md. Training runs no rollouts; evaluate afterwards.
+seed: 0
+output_dir: runs/chunk_length/cube_double_play
+agent:
+  method: cvae
+  chunk_length: 10
+  action_encoder_width: 128
+  action_encoder_depth: 4
+  exchange_every: 2
+  latent_dim: 8
+  state_encoder_width: 256
+  state_encoder_depth: 3
+  goal_encoder_width: 256
+  goal_encoder_depth: 4
+  head_width: 128
+  head_depth: 1
+  embedding_dim: 256
+  decoder_width: 128
+  decoder_depth: 2
+  similarity: dot
+  max_scale: 30.0
+  contrastive_loss: binary_nce
+  contrastive_symmetric: false
+  reconstruction_weight: 1.0
+  kl_weight: 0.1
+  critic_goal_noise: 0.0
+  policy_goal_noise: 0.0
+  goal_noise_spread: 0.0
+  negative_hardness: 0.0
+  logit_margin: 0.0
+  logit_decay: 0.0
+  goal_consistency: 0.0
+  goal_corruption: 0.0
+  goal_corruption_mode: segment
+  goal_start: 0
+  shift_weight: 0.0
+  shift_objects: []
+  shift_range:
+  - 0.4
+  - 1.0
+  shift_mode: negative
+  learning_rate: 0.0003
+  weight_decay: 0.01
+  max_grad_norm: 10.0
+  policy_width: 256
+  policy_depth: 3
+  policy_inputs: []
+  policy_weight_decay: 0.0
+  critic_ensemble: 1
+  policy_ema: 0.0
+  mixed_precision: true
+  decoder_batch_size: 512
+  prior_learning_rate: 0.0003
+  actor_learning_rate: 0.0003
+  actor_init: prior
+  target_kl: 0.075
+  initial_alpha: 1.0
+  alpha_learning_rate: 0.0003
+data:
+  name: cube-double-play-v0
+  directory: data/ogbench
+  path: null
+  synthetic: false
+  batch_size: 1024
+  discount: 0.95
+  far_fraction: 0.0
+  far_discount: 0.99
+  anchors_per_episode: 1
+  actor_near_fraction: 0.5
+  actor_near_discount: 0.98
+  goal_neighbor_steps: 0
+  guidance_goal_steps: 0
+  workers: 2
+  prefetch_batches: 4
+  device_prefetch: 2
+train:
+  stages:
+  - name: joint
+    steps: 320000
+  log_interval: 10000
+  eval_interval: 1000000
+  save_interval: 50000
+evaluation:
+  episodes: 50
+  execution_length: 5
+  task_ids: []
+  policy: actor
+  latent: sample
+  candidates: 1
+init:
+  checkpoint: null
+  modules:
+  - representation
+  - prior
+  - actor
+logging:
+  backend: console
+  project: craft
+  name: null

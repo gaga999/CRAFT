@@ -212,6 +212,16 @@ class ConfigTests(unittest.TestCase):
                 load_config("tests/fixtures/craft_smoke.yaml", [override])
 
 
+class ChunkLengthConfigTests(unittest.TestCase):
+    def test_every_length_loads(self):
+        paths = sorted(Path("configs/chunk_length").glob("*.yaml"))
+        self.assertEqual(len(paths), 10)
+        for path in paths:
+            with self.subTest(name=path.stem):
+                self.assertEqual(load_config(path)["agent"]["chunk_length"], 10)
+                load_config(path, ["agent.chunk_length=25"])
+
+
 class RuntimeTests(unittest.TestCase):
     def config(self, directory):
         config = load_config("tests/fixtures/craft_smoke.yaml")
@@ -311,8 +321,20 @@ class RuntimeTests(unittest.TestCase):
                 ),
             ):
                 destination = run_experiment(
-                    config, checkpoint=run / "checkpoint.msgpack", evaluate=True
+                    config,
+                    checkpoint=run / "checkpoint.msgpack",
+                    evaluate=True,
+                    evaluation_seed=777,
                 )
+            self.assertEqual(
+                json.loads((destination / "metadata.json").read_text())[
+                    "evaluation_seed"
+                ],
+                777,
+            )
+            self.assertEqual(
+                load_config(destination / "config.yaml")["seed"], config["seed"]
+            )
             self.assertTrue(env.closed)
             self.assertEqual(before, snapshot(run))
             self.assertNotEqual(run, destination)
