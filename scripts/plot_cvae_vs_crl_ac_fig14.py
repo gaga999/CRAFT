@@ -21,7 +21,7 @@ TASKS = [
     # Top row: Play (kl_weight=0.01)
     {
         "dataset": "puzzle-4x4-play-v0",
-        "title": "puzzle-4x4-play (Play, H=5)",
+        "title": "puzzle-4x4-play",
         "label": "puzzle-4x4-play-p2-s0",
         "kl_w": 0.01,
         "tk_1x": 0.25,
@@ -30,7 +30,7 @@ TASKS = [
     },
     {
         "dataset": "scene-play-v0",
-        "title": "scene-play (Play, H=5)",
+        "title": "scene-play",
         "label": "scene-play-p2-s0",
         "kl_w": 0.01,
         "tk_1x": 0.15,
@@ -39,7 +39,7 @@ TASKS = [
     },
     {
         "dataset": "cube-single-play-v0",
-        "title": "cube-single-play (Play, H=5)",
+        "title": "cube-single-play",
         "label": "cube-single-play-p2-s0",
         "kl_w": 0.01,
         "tk_1x": 0.15,
@@ -49,7 +49,7 @@ TASKS = [
     # Bottom row: Noisy (kl_weight=0.1)
     {
         "dataset": "puzzle-4x4-noisy-v0",
-        "title": "puzzle-4x4-noisy (Noisy, H=5)",
+        "title": "puzzle-4x4-noisy",
         "label": "puzzle-4x4-noisy-p2-s0",
         "kl_w": 0.1,
         "tk_1x": 0.25,
@@ -58,7 +58,7 @@ TASKS = [
     },
     {
         "dataset": "cube-single-noisy-v0",
-        "title": "cube-single-noisy (Noisy, H=5)",
+        "title": "cube-single-noisy",
         "label": "cube-single-noisy-p2-s0",
         "kl_w": 0.1,
         "tk_1x": 0.10,
@@ -67,7 +67,7 @@ TASKS = [
     },
     {
         "dataset": "puzzle-3x3-noisy-v0",
-        "title": "puzzle-3x3-noisy (Noisy, H=5*)",
+        "title": "puzzle-3x3-noisy",
         "label": "puzzle-3x3-noisy-p2-s0",
         "kl_w": 0.1,
         "tk_1x": 0.15,
@@ -414,10 +414,15 @@ def load_cvae_high_alpha(hi_root: Path):
 
 
 def plot_fig2_absolute_alpha(cvae, out_path: Path, hi=None):
-    """2x3 grid on shared log-scale absolute alpha axis combining Pass 2 + Phase 3A."""
+    """2x3 grid on a shared log-scale absolute alpha axis (Pass 2 + Phase 3A)."""
     hi = hi or {}
-    fig, axes = plt.subplots(2, 3, figsize=(15.0, 8.5), sharey=True, sharex=True)
-    colors = {"fix": "#1f77b4", "adp": "#16a085"}
+    fig, axes = plt.subplots(2, 3, figsize=(14.6, 7.8), sharey=True, sharex=True)
+    colors = {
+        "fix_s1": "#1b6ca8",
+        "fix_m1": "#64a6db",
+        "adp_s1": "#0e9aa7",
+        "adp_m1": "#58c4c6",
+    }
     handles = []
 
     for ax, spec in zip(axes.flat, TASKS):
@@ -426,16 +431,17 @@ def plot_fig2_absolute_alpha(cvae, out_path: Path, hi=None):
         hd = hi.get(ds)
         style_axes(ax)
         ax.set_xscale("log")
-        ax.set_xlim(0.012, 14.0)
+        ax.set_xlim(0.012, 13.5)
         ax.set_xticks([0.02, 0.05, 0.1, 0.3, 1.0, 3.0, 10.0])
         ax.get_xaxis().set_major_formatter(matplotlib.ticker.FormatStrFormatter("%g"))
+        ax.xaxis.set_minor_formatter(plt.NullFormatter())
 
         band = ax.axvspan(
             0.25,
             0.50,
             color="#f1c40f",
             alpha=0.14,
-            label="Cross-task overlap band [0.25, 0.50]",
+            label="Cross-task overlap [0.25, 0.50]",
         )
 
         fix_pts = list(zip(cv["fixed_alpha"], cv["fixed_s1"], cv["fixed_m1"]))
@@ -445,178 +451,91 @@ def plot_fig2_absolute_alpha(cvae, out_path: Path, hi=None):
         fa, fs1, fm1 = zip(*fix_pts)
 
         adp_pts = list(zip(cv["adapt_alpha"], cv["adapt_s1"], cv["adapt_m1"]))
-        diverged_note = None
-        if hd:
-            a01 = hd["adapt_0p1x_alpha"]
-            if a01 <= 12.0:
-                adp_pts.append((a01, hd["adapt_0p1x_s1"], hd["adapt_0p1x_m1"]))
-            else:
-                diverged_note = "adapt_0p1x: KL floor hit\nα→∞, s1/m1=0%"
+        if hd and hd["adapt_0p1x_alpha"] <= 12.0:
+            adp_pts.append(
+                (hd["adapt_0p1x_alpha"], hd["adapt_0p1x_s1"], hd["adapt_0p1x_m1"])
+            )
         adp_pts.sort(key=lambda t: t[0])
         aa, as1, am1 = zip(*adp_pts)
 
         (l1,) = ax.plot(
             fa,
             fs1,
-            color=colors["fix"],
+            color=colors["fix_s1"],
             linestyle="-",
             marker="o",
-            markersize=6.0,
+            markersize=5.6,
             linewidth=2.2,
             label="Fixed α (sample/1)",
         )
         (l2,) = ax.plot(
             fa,
             fm1,
-            color=colors["fix"],
+            color=colors["fix_m1"],
             linestyle="--",
-            marker="D",
+            marker="^",
             markersize=4.8,
             linewidth=1.7,
-            alpha=0.85,
             label="Fixed α (mean/1)",
         )
         (l3,) = ax.plot(
             aa,
             as1,
-            color=colors["adp"],
+            color=colors["adp_s1"],
             linestyle="-",
-            marker="o",
-            markersize=6.0,
+            marker="s",
+            markersize=5.2,
             linewidth=2.2,
             label="Adaptive at converged α* (sample/1)",
         )
         (l4,) = ax.plot(
             aa,
             am1,
-            color=colors["adp"],
+            color=colors["adp_m1"],
             linestyle="--",
             marker="D",
-            markersize=4.8,
+            markersize=4.5,
             linewidth=1.7,
-            alpha=0.85,
             label="Adaptive at converged α* (mean/1)",
         )
         l5 = ax.axhline(
             cv["prior_s1"],
             color="#95a5a6",
             linestyle=":",
-            linewidth=1.1,
+            linewidth=1.2,
             label="BC Prior (sample/1)",
         )
+        if not handles:
+            handles = [l1, l2, l3, l4, l5, band]
 
-        if spec["has_m8"]:
-            fm8_pts = list(zip(cv["fixed_alpha"], cv["fixed_m8"]))
-            if hd and "fixed_m8" in hd:
-                fm8_pts.extend(zip(hd["fixed_alpha"], hd["fixed_m8"]))
-            fm8_pts.sort(key=lambda t: t[0])
-            fm8_x, fm8_y = zip(*fm8_pts)
-            (l6,) = ax.plot(
-                fm8_x,
-                fm8_y,
-                color=colors["fix"],
-                linestyle=":",
-                marker="*",
-                markersize=8.5,
-                linewidth=1.4,
-                alpha=0.9,
-                label="Fixed α mean/8 (4×4)",
-            )
-            am8_pts = list(zip(cv["adapt_alpha"], cv["adapt_m8"]))
-            if hd and "adapt_0p1x_m8" in hd and hd["adapt_0p1x_alpha"] <= 12.0:
-                am8_pts.append((hd["adapt_0p1x_alpha"], hd["adapt_0p1x_m8"]))
-            am8_pts.sort(key=lambda t: t[0])
-            am8_x, am8_y = zip(*am8_pts)
-            (l7,) = ax.plot(
-                am8_x,
-                am8_y,
-                color=colors["adp"],
-                linestyle=":",
-                marker="*",
-                markersize=8.5,
-                linewidth=1.4,
-                alpha=0.9,
-                label="Adaptive mean/8 (4×4)",
-            )
-            if not handles:
-                handles = [l1, l2, l3, l4, l6, l7, band, l5]
+        ax.set_title(spec["title"], fontsize=11.0, fontweight="bold", pad=7)
 
-        ax.axvline(
-            spec["alpha_star"], color="#7f8c8d", linestyle="--", linewidth=1.0, alpha=0.5
-        )
-        ax.set_title(
-            f"{spec['title']}\nPass-1 α*={spec['alpha_star']:.3f} (tk={spec['tk_1x']})",
-            fontsize=10.2,
-            fontweight="bold",
-            pad=6,
-        )
-
-        if ds == "puzzle-4x4-play-v0":
-            note = "Peak @0.3; cliff @0.5–3.0\n(m8 stays 84% @1.0)\n" + (
-                diverged_note or ""
-            )
-            bx, by, ha, va = 0.98, 0.97, "right", "top"
-        elif ds == "scene-play-v0":
-            note = "Plateau 0.14–1.0;\ncliff @3.0–10.0\nadapt 0.1×tk → α=0.82 (m1 45%)"
-            bx, by, ha, va = 0.03, 0.97, "left", "top"
-        elif ds == "cube-single-noisy-v0":
-            note = "s1 cliff @1.0–3.0;\nm1 holds 94% @3.0, drops @10"
-            bx, by, ha, va = 0.03, 0.04, "left", "bottom"
-        elif ds == "cube-single-play-v0":
-            note = "Peak @1.0 (s1 94%, m1 95%);\ns1 cliff @3–10, m1 holds 90% @3"
-            bx, by, ha, va = 0.03, 0.04, "left", "bottom"
-        elif ds == "puzzle-4x4-noisy-v0":
-            note = "Peak @0.09–0.3; cliff @1.0–3.0\n(m8 peaks 78% @0.3, 60% @1.0)"
-            bx, by, ha, va = 0.97, 0.97, "right", "top"
-        else:
-            note = "Unified binary_nce\n(19% ceiling)"
-            bx, by, ha, va = 0.97, 0.97, "right", "top"
-
-        ax.text(
-            bx,
-            by,
-            note,
-            transform=ax.transAxes,
-            fontsize=7.8,
-            va=va,
-            ha=ha,
-            bbox=dict(
-                boxstyle="round,pad=0.25",
-                facecolor="white",
-                edgecolor="#cccccc",
-                alpha=0.9,
-            ),
-        )
-
-    axes[0, 0].set_ylabel("Success Rate (%) — Play Tasks", fontsize=10.5, fontweight="bold")
-    axes[1, 0].set_ylabel(
-        "Success Rate (%) — Noisy Tasks", fontsize=10.5, fontweight="bold"
-    )
+    axes[0, 0].set_ylabel("Play — Success Rate (%)", fontsize=10.4, fontweight="bold")
+    axes[1, 0].set_ylabel("Noisy — Success Rate (%)", fontsize=10.4, fontweight="bold")
     fig.supxlabel(
-        "Absolute KL Weight α (log scale; adaptive heads plotted at tail-20% median α*)",
-        fontsize=10.5,
-        y=0.045,
+        r"KL Regularization Weight $\alpha$ (log scale; adaptive plotted at converged $\alpha^*$)",
+        fontsize=10.4,
+        y=0.032,
     )
     fig.suptitle(
-        "CVAE Full Left-to-Right Inverted-U vs. Absolute α "
-        "(Pass 2 + Phase 3A High-α Probe, 50 ep/goal, seed=0)",
+        "CVAE Latent Regularization Curves Across Absolute α (300k, seed=0)",
         fontsize=12.8,
         fontweight="bold",
-        y=0.975,
+        y=0.978,
     )
     fig.legend(
         handles=handles,
         loc="upper center",
         bbox_to_anchor=(0.5, 0.935),
-        ncol=4,
+        ncol=3,
         frameon=True,
-        framealpha=0.92,
+        framealpha=0.95,
         edgecolor="#dddddd",
-        fontsize=8.6,
+        fontsize=9.0,
     )
-    plt.tight_layout(rect=[0.01, 0.06, 0.99, 0.865])
+    plt.tight_layout(rect=[0.01, 0.05, 0.99, 0.865])
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=200)
+    fig.savefig(out_path, dpi=200, facecolor="white")
     plt.close(fig)
 
 

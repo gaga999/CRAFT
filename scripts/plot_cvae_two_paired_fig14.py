@@ -87,20 +87,19 @@ def spread(vals):
 
 
 def plot_shared_grid_fig14(runs_dir: Path, out_path: Path):
-    """Figure 1: Cross-task shared fixed {0.3, 1.0, 3.0} vs. Adaptive {3x, 1x, 0.3x}."""
-    fig, axes = plt.subplots(2, 5, figsize=(18.4, 8.2), sharex=True)
-
-    fix_ranges = {"sample/1": [], "mean/1": []}
-    adp_ranges = {"sample/1": [], "mean/1": []}
+    """Cross-task shared fixed {0.3, 1.0, 3.0} vs. per-task adaptive {3x, 1x, 0.3x}."""
+    fig, axes = plt.subplots(2, 5, figsize=(17.6, 7.6), sharex=True, sharey=True)
 
     for col, (_ds, p2_lbl, hi_lbl, short) in enumerate(VALID5_TASKS):
         for row, ev_mode in enumerate(("sample/1", "mean/1")):
             ax = axes[row, col]
             ax.spines["top"].set_visible(False)
             ax.spines["right"].set_visible(False)
-            ax.grid(True, linestyle="--", alpha=0.40, linewidth=0.75)
-            ax.set_xlim(0, 310)
+            ax.grid(True, linestyle="--", alpha=0.32, linewidth=0.75)
+            ax.set_xlim(0, 308)
             ax.set_xticks([0, 50, 100, 150, 200, 250, 300])
+            ax.set_ylim(-3.0, 105.0)
+            ax.set_yticks([0, 20, 40, 60, 80, 100])
             ax.tick_params(axis="x", labelsize=8.5)
 
             curves = {
@@ -132,30 +131,12 @@ def plot_shared_grid_fig14(runs_dir: Path, out_path: Path):
                 ),
             }
 
-            ymax = 10.0
             for key in ("fix_L", "fix_C", "fix_R", "adp_L", "adp_C", "adp_R"):
                 col_hex, ls, lw = STYLES[key]
-                ys = curves[key]
-                ax.plot(XS, ys, color=col_hex, linestyle=ls, linewidth=lw)
-                ymax = max(ymax, float(np.max(ys)))
+                ax.plot(XS, curves[key], color=col_hex, linestyle=ls, linewidth=lw)
 
-            f_r = spread([curves["fix_L"][-1], curves["fix_C"][-1], curves["fix_R"][-1]])
-            a_r = spread([curves["adp_L"][-1], curves["adp_C"][-1], curves["adp_R"][-1]])
-            fix_ranges[ev_mode].append(f_r)
-            adp_ranges[ev_mode].append(a_r)
-
-            top = min(118.0, max(58.0, ymax * 1.18))
-            ax.set_ylim(-3.0, top)
-            if top > 100.0:
-                ax.set_yticks([0, 20, 40, 60, 80, 100])
             if row == 0:
-                ax.set_title(
-                    short,
-                    fontsize=11.0,
-                    fontweight="bold",
-                    fontfamily="monospace",
-                    pad=7,
-                )
+                ax.set_title(short, fontsize=11.0, fontweight="bold", pad=7)
             if col == 0:
                 ax.set_ylabel(
                     f"Success Rate (%) — {ev_mode}", fontsize=10.2, fontweight="bold"
@@ -163,23 +144,7 @@ def plot_shared_grid_fig14(runs_dir: Path, out_path: Path):
             if row == 1:
                 ax.set_xlabel("Training Step (k)", fontsize=9.8)
 
-            badge = f"300k spread\nFix: {f_r:.1f} | Adp: {a_r:.1f} pp"
-            ax.text(
-                0.03,
-                0.97,
-                badge,
-                transform=ax.transAxes,
-                fontsize=7.9,
-                va="top",
-                ha="left",
-                bbox=dict(
-                    boxstyle="round,pad=0.25",
-                    facecolor="white",
-                    edgecolor="#cccccc",
-                    alpha=0.92,
-                ),
-            )
-
+    # Column-major order for ncol=3: Row 1 = Shared Fixed, Row 2 = Per-Task Adaptive.
     legend_handles = [
         Line2D(
             [0],
@@ -187,23 +152,7 @@ def plot_shared_grid_fig14(runs_dir: Path, out_path: Path):
             color=STYLES["fix_L"][0],
             ls=STYLES["fix_L"][1],
             lw=2.2,
-            label="Fixed α = 0.3 (Loose)",
-        ),
-        Line2D(
-            [0],
-            [0],
-            color=STYLES["fix_C"][0],
-            ls=STYLES["fix_C"][1],
-            lw=2.6,
-            label="Fixed α = 1.0 (Mid)",
-        ),
-        Line2D(
-            [0],
-            [0],
-            color=STYLES["fix_R"][0],
-            ls=STYLES["fix_R"][1],
-            lw=2.2,
-            label="Fixed α = 3.0 (Tight)",
+            label="Shared Fixed α = 0.3 (Loose)",
         ),
         Line2D(
             [0],
@@ -211,7 +160,15 @@ def plot_shared_grid_fig14(runs_dir: Path, out_path: Path):
             color=STYLES["adp_L"][0],
             ls=STYLES["adp_L"][1],
             lw=2.2,
-            label="Adaptive 3×tk (Loose)",
+            label="Per-Task Adaptive 3×tk (Loose)",
+        ),
+        Line2D(
+            [0],
+            [0],
+            color=STYLES["fix_C"][0],
+            ls=STYLES["fix_C"][1],
+            lw=2.6,
+            label="Shared Fixed α = 1.0 (Mid)",
         ),
         Line2D(
             [0],
@@ -219,7 +176,15 @@ def plot_shared_grid_fig14(runs_dir: Path, out_path: Path):
             color=STYLES["adp_C"][0],
             ls=STYLES["adp_C"][1],
             lw=2.6,
-            label="Adaptive 1×tk (Mid)",
+            label="Per-Task Adaptive 1×tk (Mid)",
+        ),
+        Line2D(
+            [0],
+            [0],
+            color=STYLES["fix_R"][0],
+            ls=STYLES["fix_R"][1],
+            lw=2.2,
+            label="Shared Fixed α = 3.0 (Tight)",
         ),
         Line2D(
             [0],
@@ -227,44 +192,29 @@ def plot_shared_grid_fig14(runs_dir: Path, out_path: Path):
             color=STYLES["adp_R"][0],
             ls=STYLES["adp_R"][1],
             lw=2.2,
-            label="Adaptive 0.3×tk (Tight)",
+            label="Per-Task Adaptive 0.3×tk (Tight)",
         ),
     ]
     fig.legend(
         handles=legend_handles,
         loc="upper center",
-        bbox_to_anchor=(0.5, 0.946),
-        ncol=6,
+        bbox_to_anchor=(0.5, 0.942),
+        ncol=3,
         frameon=True,
-        edgecolor="#cccccc",
-        fontsize=8.8,
+        framealpha=0.95,
+        edgecolor="#dddddd",
+        fontsize=9.0,
     )
     fig.suptitle(
-        "Figure 1 — Cross-Task Shared 10× Grid (0→300k): CVAE Fixed α ∈ {0.3, 1.0, 3.0} "
-        "vs. Adaptive target_kl (5 Valid Tasks, seed=0)",
+        "Cross-Task Shared Fixed α {0.3, 1.0, 3.0} vs. Per-Task Adaptive target_kl "
+        "{3×, 1×, 0.3×} (seed=0)",
         fontsize=12.8,
         fontweight="bold",
-        y=0.986,
+        y=0.985,
     )
-    fig.text(
-        0.5,
-        0.011,
-        f"300k Max−Min spread (5-task mean) — Shared fixed α {{0.3, 1, 3}}: "
-        f"{np.mean(fix_ranges['sample/1']):.1f} pp (s1) / "
-        f"{np.mean(fix_ranges['mean/1']):.1f} pp (m1) "
-        "[CRL+AC {1,3,10} ref: 44.1–46.5 pp]; "
-        f"per-task target_kl {{3×, 1×, 0.3×}}: {np.mean(adp_ranges['sample/1']):.1f} pp "
-        f"(s1) / {np.mean(adp_ranges['mean/1']):.1f} pp (m1).\n"
-        "Note: target_kl uses per-task centers and maps nonlinearly to α, so its spread "
-        "is not directly equated to linear-α grids. 50k–250k: 10 ep/goal; 300k: "
-        "50 ep/goal paired CPU eval (Phase 3A Fixed / Pass 2 Adaptive).",
-        ha="center",
-        fontsize=8.2,
-        color="#444444",
-    )
-    plt.tight_layout(rect=[0.008, 0.048, 0.994, 0.892])
+    plt.tight_layout(rect=[0.008, 0.015, 0.994, 0.865])
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=200)
+    fig.savefig(out_path, dpi=200, facecolor="white")
     plt.close(fig)
 
 
@@ -412,11 +362,8 @@ BEST_TRIPLES = {
 
 
 def plot_best_centered_fig14(runs_dir: Path, out_path: Path):
-    """Figure 2: Per-task best-centered [Left (~1/3x), Best, Right (~3x)] curves."""
-    fig, axes = plt.subplots(2, 5, figsize=(18.4, 8.6), sharex=True)
-
-    fix_ranges = {"sample/1": [], "mean/1": []}
-    adp_ranges = {"sample/1": [], "mean/1": []}
+    """Per-task peak-centered [~1/3x, Peak, ~3x] local sensitivity curves."""
+    fig, axes = plt.subplots(2, 5, figsize=(17.6, 7.6), sharex=True, sharey=True)
 
     for col, (ds, p2_lbl, hi_lbl, short) in enumerate(VALID5_TASKS):
         lbl_map = {"p2": p2_lbl, "hi": hi_lbl}
@@ -424,9 +371,11 @@ def plot_best_centered_fig14(runs_dir: Path, out_path: Path):
             ax = axes[row, col]
             ax.spines["top"].set_visible(False)
             ax.spines["right"].set_visible(False)
-            ax.grid(True, linestyle="--", alpha=0.40, linewidth=0.75)
-            ax.set_xlim(0, 310)
+            ax.grid(True, linestyle="--", alpha=0.32, linewidth=0.75)
+            ax.set_xlim(0, 308)
             ax.set_xticks([0, 50, 100, 150, 200, 250, 300])
+            ax.set_ylim(-3.0, 105.0)
+            ax.set_yticks([0, 20, 40, 60, 80, 100])
             ax.tick_params(axis="x", labelsize=8.5)
 
             spec = BEST_TRIPLES[ev_mode][ds]
@@ -437,30 +386,12 @@ def plot_best_centered_fig14(runs_dir: Path, out_path: Path):
                         runs_dir, grp, lbl_map[lkey], src, ev_mode
                     )
 
-            ymax = 10.0
             for key in ("fix_L", "fix_C", "fix_R", "adp_L", "adp_C", "adp_R"):
                 col_hex, ls, lw = STYLES[key]
-                ys = curves[key]
-                ax.plot(XS, ys, color=col_hex, linestyle=ls, linewidth=lw)
-                ymax = max(ymax, float(np.max(ys)))
+                ax.plot(XS, curves[key], color=col_hex, linestyle=ls, linewidth=lw)
 
-            f_r = spread([curves["fix_L"][-1], curves["fix_C"][-1], curves["fix_R"][-1]])
-            a_r = spread([curves["adp_L"][-1], curves["adp_C"][-1], curves["adp_R"][-1]])
-            fix_ranges[ev_mode].append(f_r)
-            adp_ranges[ev_mode].append(a_r)
-
-            top = min(128.0, max(64.0, ymax * 1.28))
-            ax.set_ylim(-3.0, top)
-            if top > 100.0:
-                ax.set_yticks([0, 20, 40, 60, 80, 100])
             if row == 0:
-                ax.set_title(
-                    short,
-                    fontsize=11.0,
-                    fontweight="bold",
-                    fontfamily="monospace",
-                    pad=7,
-                )
+                ax.set_title(short, fontsize=11.0, fontweight="bold", pad=7)
             if col == 0:
                 ax.set_ylabel(
                     f"Success Rate (%) — {ev_mode}", fontsize=10.2, fontweight="bold"
@@ -468,30 +399,7 @@ def plot_best_centered_fig14(runs_dir: Path, out_path: Path):
             if row == 1:
                 ax.set_xlabel("Training Step (k)", fontsize=9.8)
 
-            f_str = "/".join(t[3] for t in spec["fix"])
-            a_str = "/".join(t[3] for t in spec["adp"])
-            extra = f"  [{spec['cross_run']}]" if spec["cross_run"] else ""
-            badge = (
-                f"α: {f_str}\n"
-                f"tk: {a_str}\n"
-                f"300k spread — Fix:{f_r:.0f} | Adp:{a_r:.0f} pp{extra}"
-            )
-            ax.text(
-                0.03,
-                0.975,
-                badge,
-                transform=ax.transAxes,
-                fontsize=7.2,
-                va="top",
-                ha="left",
-                bbox=dict(
-                    boxstyle="round,pad=0.23",
-                    facecolor="white",
-                    edgecolor="#cccccc",
-                    alpha=0.92,
-                ),
-            )
-
+    # Column-major order for ncol=3: Row 1 = Fixed α, Row 2 = Adaptive target_kl.
     legend_handles = [
         Line2D(
             [0],
@@ -499,23 +407,7 @@ def plot_best_centered_fig14(runs_dir: Path, out_path: Path):
             color=STYLES["fix_L"][0],
             ls=STYLES["fix_L"][1],
             lw=2.2,
-            label="Fixed Left (~1/3× α_opt, Looser)",
-        ),
-        Line2D(
-            [0],
-            [0],
-            color=STYLES["fix_C"][0],
-            ls=STYLES["fix_C"][1],
-            lw=2.6,
-            label="Fixed Best (α_opt*)",
-        ),
-        Line2D(
-            [0],
-            [0],
-            color=STYLES["fix_R"][0],
-            ls=STYLES["fix_R"][1],
-            lw=2.2,
-            label="Fixed Right (~3× α_opt, Tighter)",
+            label="Fixed α: ~1/3× peak (Looser)",
         ),
         Line2D(
             [0],
@@ -523,7 +415,15 @@ def plot_best_centered_fig14(runs_dir: Path, out_path: Path):
             color=STYLES["adp_L"][0],
             ls=STYLES["adp_L"][1],
             lw=2.2,
-            label="Adapt Left (~3× tk_opt, Looser)",
+            label="Adaptive tk: ~3× peak (Looser)",
+        ),
+        Line2D(
+            [0],
+            [0],
+            color=STYLES["fix_C"][0],
+            ls=STYLES["fix_C"][1],
+            lw=2.6,
+            label="Fixed α: peak",
         ),
         Line2D(
             [0],
@@ -531,7 +431,15 @@ def plot_best_centered_fig14(runs_dir: Path, out_path: Path):
             color=STYLES["adp_C"][0],
             ls=STYLES["adp_C"][1],
             lw=2.6,
-            label="Adapt Best (tk_opt*)",
+            label="Adaptive tk: peak",
+        ),
+        Line2D(
+            [0],
+            [0],
+            color=STYLES["fix_R"][0],
+            ls=STYLES["fix_R"][1],
+            lw=2.2,
+            label="Fixed α: ~3× peak (Tighter)",
         ),
         Line2D(
             [0],
@@ -539,47 +447,28 @@ def plot_best_centered_fig14(runs_dir: Path, out_path: Path):
             color=STYLES["adp_R"][0],
             ls=STYLES["adp_R"][1],
             lw=2.2,
-            label="Adapt Right (~0.3× tk_opt, Tighter)",
+            label="Adaptive tk: ~0.3× peak (Tighter)",
         ),
     ]
     fig.legend(
         handles=legend_handles,
         loc="upper center",
-        bbox_to_anchor=(0.5, 0.946),
+        bbox_to_anchor=(0.5, 0.942),
         ncol=3,
         frameon=True,
-        edgecolor="#cccccc",
-        fontsize=8.6,
+        framealpha=0.95,
+        edgecolor="#dddddd",
+        fontsize=9.0,
     )
     fig.suptitle(
-        "Figure 2 — Per-Task Best-Centered Local Sensitivity (0→300k): "
-        "[Left ~1/3×, Best*, Right ~3×] (5 Valid Tasks, seed=0)",
+        "Per-Task Peak-Centered Local Sensitivity (~1/3×, Peak, ~3×) (seed=0)",
         fontsize=12.8,
         fontweight="bold",
-        y=0.986,
+        y=0.985,
     )
-    adp_m1_no_floor = np.mean([r for i, r in enumerate(adp_ranges["mean/1"]) if i != 0])
-    fig.text(
-        0.5,
-        0.010,
-        f"5-task mean 300k Max−Min spread — sample/1: Fixed "
-        f"{np.mean(fix_ranges['sample/1']):.1f} pp vs. Adaptive "
-        f"{np.mean(adp_ranges['sample/1']):.1f} pp  |  "
-        f"mean/1: Fixed {np.mean(fix_ranges['mean/1']):.1f} pp vs. Adaptive "
-        f"{np.mean(adp_ranges['mean/1']):.1f} pp "
-        f"(†{adp_m1_no_floor:.1f} pp on 4 tasks without puzzle-4x4-play "
-        "tk=0.025 KL-floor blowup).\n"
-        "Each row centers on that metric's interior peak (*) with closest measured "
-        "~1/3× (Left) & ~3× (Right) neighbors. "
-        "Note: where labeled, one neighbor is merged across Pass 2 (P2) & Phase 3A "
-        "(3A) runs (same seed=0, 10/50 ep/goal CPU eval).",
-        ha="center",
-        fontsize=8.2,
-        color="#444444",
-    )
-    plt.tight_layout(rect=[0.008, 0.048, 0.994, 0.875])
+    plt.tight_layout(rect=[0.008, 0.015, 0.994, 0.865])
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=200)
+    fig.savefig(out_path, dpi=200, facecolor="white")
     plt.close(fig)
 
 

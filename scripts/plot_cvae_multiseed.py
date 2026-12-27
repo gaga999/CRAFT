@@ -2,13 +2,13 @@
 
 Writes to `--out-dir` (default: `docs/figures/`):
   1. `cvae_multiseed_3tasks_sensitivity.png`
-     Top row (3 panels): 3-seed Mean ± SD curves (+ individual seed markers)
-       showing CVAE Fixed {0.3, 1.0, 3.0}, CVAE Adaptive {3x, 1x, 0.3x target_kl},
-       and CRL+AC H=3/5 reference curves.
-     Bottom row (2 panels): 3-seed mean-curve spread and per-seed SD whiskers
-       for Max-Min Range and Best-Mean Penalty across Core 3 + 3-Task Mean.
+     Top row (3 panels): 3-seed Mean & Min-Max curves (+ individual seed markers)
+       showing shared CVAE Fixed {0.3, 1.0, 3.0}, per-task CVAE Adaptive
+       {3x, 1x, 0.3x target_kl}, and shared CRL+AC H=3/5 reference curves.
+     Bottom row (2 panels): Per-seed Mean & Min-Max whiskers for Max-Min Spread
+       and Best-Mean Penalty across Core 3 + 3-Task Mean.
   2. `cvae_multiseed_3tasks_eval_curves.png`
-     2x3 grid of 3-seed Mean ± SD evaluation learning curves (0->300k steps,
+     2x3 grid of 3-seed Mean & Min-Max evaluation learning curves (0->300k steps,
      top: sample/1, bottom: mean/1) for all 6 heads on Core 3 tasks.
 """
 
@@ -151,8 +151,8 @@ def load_3seed_endpoint(
 def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
     fig14 = load_fig14(fig14_csv)
 
-    fig = plt.figure(figsize=(15.4, 9.6))
-    gs = fig.add_gridspec(2, 6, height_ratios=[1.12, 1.0], hspace=0.52, wspace=0.38)
+    fig = plt.figure(figsize=(15.4, 9.2))
+    gs = fig.add_gridspec(2, 6, height_ratios=[1.10, 1.0], hspace=0.46, wspace=0.35)
     top_axes = [
         fig.add_subplot(gs[0, 0:2]),
         fig.add_subplot(gs[0, 2:4]),
@@ -163,23 +163,23 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
 
     x = np.array([0.0, 1.0, 2.0])
     x_labels = [
-        "Low\n(1 | 0.3 | 3×tk)",
+        "Loose\n(1 | 0.3 | 3×tk)",
         "Mid\n(3 | 1.0 | 1×tk)",
-        "High\n(10 | 3.0 | 0.3×tk)",
+        "Tight\n(10 | 3.0 | 0.3×tk)",
     ]
     colors = {
         "h3": "#7f7f7f",
         "h5": "#e67e22",
-        "fix_s1": "#1f77b4",
-        "fix_m1": "#5dade2",
-        "adp_s1": "#16a085",
-        "adp_m1": "#76d7c4",
+        "fix_s1": "#1b6ca8",
+        "fix_m1": "#64a6db",
+        "adp_s1": "#0e9aa7",
+        "adp_m1": "#58c4c6",
     }
 
-    mc_r = {k: [] for k in ("h3", "h5", "fix_s1", "fix_m1", "adp_s1", "adp_m1")}
-    mc_b = {k: [] for k in ("h3", "h5", "fix_s1", "fix_m1", "adp_s1", "adp_m1")}
-    ps_r_sd = {k: [] for k in ("fix_s1", "fix_m1", "adp_s1", "adp_m1")}
-    ps_b_sd = {k: [] for k in ("fix_s1", "fix_m1", "adp_s1", "adp_m1")}
+    bar_r = {k: [] for k in ("h3", "h5", "fix_s1", "fix_m1", "adp_s1", "adp_m1")}
+    bar_b = {k: [] for k in ("h3", "h5", "fix_s1", "fix_m1", "adp_s1", "adp_m1")}
+    err_r = {k: [[], []] for k in ("fix_s1", "fix_m1", "adp_s1", "adp_m1")}
+    err_b = {k: [[], []] for k in ("fix_s1", "fix_m1", "adp_s1", "adp_m1")}
     ps_r_per_seed = {
         k: np.zeros((3, 3)) for k in ("fix_s1", "fix_m1", "adp_s1", "adp_m1")
     }
@@ -189,7 +189,7 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
 
     handles = []
 
-    for idx, (ax, (ds, p2_lbl, hi_lbl, ms_pfx, short, has_m8)) in enumerate(
+    for idx, (ax, (ds, p2_lbl, hi_lbl, ms_pfx, short, _has_m8)) in enumerate(
         zip(top_axes, CORE_TASKS)
     ):
         h3 = fig14[(ds, 3)]
@@ -203,17 +203,14 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
 
         for key, vals in [("h3", h3), ("h5", h5)]:
             r, b = spread(vals)
-            mc_r[key].append(r)
-            mc_b[key].append(b)
+            bar_r[key].append(r)
+            bar_b[key].append(b)
         for key, arr in [
             ("fix_s1", fix_s1),
             ("fix_m1", fix_m1),
             ("adp_s1", adp_s1),
             ("adp_m1", adp_m1),
         ]:
-            r, b = spread(arr.mean(axis=0).tolist())
-            mc_r[key].append(r)
-            mc_b[key].append(b)
             s_rs, s_bs = [], []
             for s in range(3):
                 sr, sb = spread(arr[s].tolist())
@@ -221,24 +218,23 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
                 s_bs.append(sb)
                 ps_r_per_seed[key][idx, s] = sr
                 ps_b_per_seed[key][idx, s] = sb
-            ps_r_sd[key].append(float(np.std(s_rs, ddof=1)))
-            ps_b_sd[key].append(float(np.std(s_bs, ddof=1)))
+            rm, bm = float(np.mean(s_rs)), float(np.mean(s_bs))
+            bar_r[key].append(rm)
+            bar_b[key].append(bm)
+            err_r[key][0].append(rm - float(np.min(s_rs)))
+            err_r[key][1].append(float(np.max(s_rs)) - rm)
+            err_b[key][0].append(bm - float(np.min(s_bs)))
+            err_b[key][1].append(float(np.max(s_bs)) - bm)
 
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
-        ax.grid(True, linestyle=":", alpha=0.45)
-        ax.set_ylim(-3, 114)
+        ax.grid(True, linestyle="--", alpha=0.32)
+        ax.set_ylim(-3, 105)
         ax.set_yticks([0, 20, 40, 60, 80, 100])
         ax.set_xticks(x)
-        ax.set_xticklabels(x_labels, fontsize=8.3)
-        ax.set_xlim(-0.25, 2.25)
-        ax.set_title(
-            f"{short} (3 seeds)",
-            fontsize=11.2,
-            fontweight="bold",
-            fontfamily="monospace",
-            pad=6,
-        )
+        ax.set_xticklabels(x_labels, fontsize=8.5)
+        ax.set_xlim(-0.22, 2.22)
+        ax.set_title(short, fontsize=11.2, fontweight="bold", pad=7)
 
         (l1,) = ax.plot(
             x,
@@ -248,7 +244,7 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
             marker="s",
             ms=5.0,
             lw=1.7,
-            label="CRL+AC H=3 {1,3,10} (3 seeds)",
+            label="CRL+AC H=3 (shared α ∈ {1, 3, 10})",
         )
         (l2,) = ax.plot(
             x,
@@ -256,18 +252,14 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
             color=colors["h5"],
             ls="-.",
             marker="^",
-            ms=5.8,
+            ms=5.6,
             lw=2.0,
-            label="CRL+AC H=5 {1,3,10} (3 seeds)",
+            label="CRL+AC H=5 (shared α ∈ {1, 3, 10})",
         )
 
-        fm, fs = fix_s1.mean(axis=0), fix_s1.std(axis=0, ddof=1)
+        fm = fix_s1.mean(axis=0)
         ax.fill_between(
-            x,
-            np.clip(fm - fs, 0, 100),
-            np.clip(fm + fs, 0, 100),
-            color=colors["fix_s1"],
-            alpha=0.14,
+            x, fix_s1.min(axis=0), fix_s1.max(axis=0), color=colors["fix_s1"], alpha=0.14
         )
         (l3,) = ax.plot(
             x,
@@ -275,35 +267,29 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
             color=colors["fix_s1"],
             ls="-",
             marker="o",
-            ms=6.0,
+            ms=5.8,
             lw=2.3,
-            label="CVAE Fixed {0.3,1,3} s1 (Mean±SD)",
+            label="CVAE Shared Fixed α {0.3, 1, 3} (sample/1)",
         )
         for s_i, jit in enumerate((-0.05, 0.0, 0.05)):
             ax.scatter(
                 x + jit, fix_s1[s_i], color=colors["fix_s1"], s=18, alpha=0.55, zorder=4
             )
 
-        fmm = fix_m1.mean(axis=0)
         (l4,) = ax.plot(
             x,
-            fmm,
-            color=colors["fix_s1"],
+            fix_m1.mean(axis=0),
+            color=colors["fix_m1"],
             ls="--",
             marker="D",
-            ms=4.8,
+            ms=4.6,
             lw=1.7,
-            alpha=0.82,
-            label="CVAE Fixed {0.3,1,3} m1 (Mean)",
+            label="CVAE Shared Fixed α {0.3, 1, 3} (mean/1)",
         )
 
-        am, asd = adp_s1.mean(axis=0), adp_s1.std(axis=0, ddof=1)
+        am = adp_s1.mean(axis=0)
         ax.fill_between(
-            x,
-            np.clip(am - asd, 0, 100),
-            np.clip(am + asd, 0, 100),
-            color=colors["adp_s1"],
-            alpha=0.16,
+            x, adp_s1.min(axis=0), adp_s1.max(axis=0), color=colors["adp_s1"], alpha=0.15
         )
         (l5,) = ax.plot(
             x,
@@ -311,121 +297,90 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
             color=colors["adp_s1"],
             ls="-",
             marker="o",
-            ms=6.0,
+            ms=5.8,
             lw=2.3,
-            label="CVAE Adapt {3×,1×,0.3×tk} s1 (Mean±SD)",
+            label="CVAE Per-Task Adaptive {3×, 1×, 0.3×tk} (sample/1)",
         )
         for s_i, jit in enumerate((-0.05, 0.0, 0.05)):
             ax.scatter(
                 x + jit, adp_s1[s_i], color=colors["adp_s1"], s=18, alpha=0.55, zorder=4
             )
 
-        amm = adp_m1.mean(axis=0)
         (l6,) = ax.plot(
             x,
-            amm,
-            color=colors["adp_s1"],
+            adp_m1.mean(axis=0),
+            color=colors["adp_m1"],
             ls="--",
             marker="D",
-            ms=4.8,
+            ms=4.6,
             lw=1.7,
-            alpha=0.82,
-            label="CVAE Adapt {3×,1×,0.3×tk} m1 (Mean)",
+            label="CVAE Per-Task Adaptive {3×, 1×, 0.3×tk} (mean/1)",
         )
 
-        if has_m8:
-            fix_m8, _ = load_3seed_endpoint(
-                runs_dir, p2_lbl, hi_lbl, ms_pfx, "mean/8"
-            )
-            (l7,) = ax.plot(
-                x,
-                fix_m8.mean(axis=0),
-                color="#8e44ad",
-                ls=":",
-                marker="*",
-                ms=8.5,
-                lw=1.5,
-                label="CVAE Fixed mean/8 (4×4, 3-seed Mean)",
-            )
-            if not handles:
-                handles = [l1, l2, l3, l4, l5, l6, l7]
-
-        badge = (
-            f"3-seed mean-curve s1 range\n"
-            f"H5: {mc_r['h5'][-1]:.1f} | Fix: {mc_r['fix_s1'][-1]:.1f} | "
-            f"Adp: {mc_r['adp_s1'][-1]:.1f} pp"
-        )
-        if ds == "cube-single-noisy-v0":
-            bx, by, ha, va = 0.03, 0.04, "left", "bottom"
-        elif ds == "puzzle-4x4-play-v0":
-            bx, by, ha, va = 0.50, 0.98, "center", "top"
-        else:
-            bx, by, ha, va = 0.97, 0.98, "right", "top"
-        ax.text(
-            bx,
-            by,
-            badge,
-            transform=ax.transAxes,
-            fontsize=7.8,
-            ha=ha,
-            va=va,
-            bbox=dict(
-                boxstyle="round,pad=0.26",
-                facecolor="white",
-                edgecolor="#cccccc",
-                alpha=0.92,
-            ),
-        )
+        if not handles:
+            handles = [l1, l2, l3, l4, l5, l6]
         if idx == 0:
-            ax.set_ylabel("Success Rate (%)", fontsize=10.5, fontweight="bold")
+            ax.set_ylabel("Success Rate (%)", fontsize=10.4, fontweight="bold")
 
     names = [t[4] for t in CORE_TASKS] + ["3-Task Mean"]
     bar_specs = [
-        ("h3", "CRL+AC H=3 {1,3,10}", colors["h3"]),
-        ("h5", "CRL+AC H=5 {1,3,10}", colors["h5"]),
-        ("fix_s1", "CVAE Fixed {0.3,1,3} s1", colors["fix_s1"]),
-        ("fix_m1", "CVAE Fixed {0.3,1,3} m1", colors["fix_m1"]),
-        ("adp_s1", "CVAE Adapt {3×,1×,0.3×tk} s1", colors["adp_s1"]),
-        ("adp_m1", "CVAE Adapt {3×,1×,0.3×tk} m1", colors["adp_m1"]),
+        ("h3", "CRL+AC H=3", colors["h3"]),
+        ("h5", "CRL+AC H=5", colors["h5"]),
+        ("fix_s1", "Fixed s1", colors["fix_s1"]),
+        ("fix_m1", "Fixed m1", colors["fix_m1"]),
+        ("adp_s1", "Adapt s1", colors["adp_s1"]),
+        ("adp_m1", "Adapt m1", colors["adp_m1"]),
     ]
 
-    for key in mc_r:
-        mc_r[key].append(float(np.mean(mc_r[key])))
-        mc_b[key].append(float(np.mean(mc_b[key])))
-    for key in ps_r_sd:
+    for key in bar_r:
+        bar_r[key].append(float(np.mean(bar_r[key])))
+        bar_b[key].append(float(np.mean(bar_b[key])))
+    for key in err_r:
         seed_means_r = ps_r_per_seed[key].mean(axis=0)
         seed_means_b = ps_b_per_seed[key].mean(axis=0)
-        ps_r_sd[key].append(float(np.std(seed_means_r, ddof=1)))
-        ps_b_sd[key].append(float(np.std(seed_means_b, ddof=1)))
+        rm, bm = float(np.mean(seed_means_r)), float(np.mean(seed_means_b))
+        err_r[key][0].append(rm - float(np.min(seed_means_r)))
+        err_r[key][1].append(float(np.max(seed_means_r)) - rm)
+        err_b[key][0].append(bm - float(np.min(seed_means_b)))
+        err_b[key][1].append(float(np.max(seed_means_b)) - bm)
 
     bx_pos = np.arange(len(names), dtype=float)
     bx_pos[-1] += 0.28
     width = 0.132
 
-    for ax, data_dict, sd_dict, title, ylabel in [
+    for ax, data_dict, err_dict, title, ylabel in [
         (
             bot_ax1,
-            mc_r,
-            ps_r_sd,
-            "3-Seed Mean-Curve Max − Min Spread (Whiskers = Per-Seed SD)",
-            "Range (percentage points)",
+            bar_r,
+            err_r,
+            "Max − Min Spread Across 3 Settings (Mean & Min–Max)",
+            "Range (pp)",
         ),
         (
             bot_ax2,
-            mc_b,
-            ps_b_sd,
-            "3-Seed Mean-Curve Best − Mean Penalty (Whiskers = Per-Seed SD)",
-            "Best − Mean (percentage points)",
+            bar_b,
+            err_b,
+            "Best − Mean Penalty Across 3 Settings (Mean & Min–Max)",
+            "Best − Mean (pp)",
         ),
     ]:
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
-        ax.grid(True, axis="y", linestyle=":", alpha=0.5)
-        ymax = max(max(v) for v in data_dict.values()) * 1.24
+        ax.grid(True, axis="y", linestyle="--", alpha=0.32)
+        ymax = (
+            max(
+                max(
+                    v + (err_dict[k][1][j] if k in err_dict else 0.0)
+                    for j, v in enumerate(vals)
+                )
+                for k, vals in data_dict.items()
+            )
+            * 1.18
+        )
         for i, (key, label, col) in enumerate(bar_specs):
             vals = data_dict[key]
             offset = (i - (len(bar_specs) - 1) / 2) * width
-            yerr = sd_dict[key] if key in sd_dict else None
+            yerr = np.array(err_dict[key]) if key in err_dict else None
             bars = ax.bar(
                 bx_pos + offset,
                 vals,
@@ -434,17 +389,21 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
                 label=label,
                 yerr=yerr,
                 capsize=2.5,
-                error_kw={"elinewidth": 1.0, "ecolor": "#333333", "alpha": 0.8},
+                error_kw={"elinewidth": 1.0, "ecolor": "#333333", "alpha": 0.78},
             )
             mean_bar = bars[-1]
-            top_y = mean_bar.get_height() + (yerr[-1] if yerr else 0.0) + ymax * 0.015
+            top_y = (
+                mean_bar.get_height()
+                + (float(yerr[1, -1]) if yerr is not None else 0.0)
+                + ymax * 0.015
+            )
             ax.text(
                 mean_bar.get_x() + mean_bar.get_width() / 2,
                 top_y,
                 f"{vals[-1]:.1f}",
                 ha="center",
                 va="bottom",
-                fontsize=8.1,
+                fontsize=8.0,
                 fontweight="bold",
                 rotation=90,
             )
@@ -452,72 +411,47 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
         ax.set_xticks(bx_pos)
         ax.set_xticklabels(names, fontsize=9.2)
         ax.set_title(title, fontsize=10.8, fontweight="bold", pad=8)
-        ax.set_ylabel(ylabel, fontsize=10)
+        ax.set_ylabel(ylabel, fontsize=10.0, fontweight="bold")
         ax.set_ylim(0, ymax)
 
     fig.legend(
         handles=handles,
         loc="upper center",
         bbox_to_anchor=(0.5, 0.946),
-        ncol=4,
+        ncol=3,
         frameon=True,
-        framealpha=0.92,
+        framealpha=0.95,
         edgecolor="#dddddd",
-        fontsize=8.3,
-    )
-    bar_handles, bar_labels = bot_ax1.get_legend_handles_labels()
-    fig.legend(
-        bar_handles,
-        bar_labels,
-        loc="center",
-        bbox_to_anchor=(0.5, 0.478),
-        ncol=6,
-        frameon=True,
-        framealpha=0.92,
-        edgecolor="#dddddd",
-        fontsize=7.9,
+        fontsize=8.6,
     )
     fig.suptitle(
-        "3-Seed Confirmation (seed=0, 1, 2): Shared Fixed α {0.3, 1, 3} "
-        "vs. Adaptive target_kl vs. CRL+AC (Core 3 Tasks)",
-        fontsize=12.8,
+        "3-Seed Regularization Sensitivity (Core 3 Tasks, Mean & Min–Max): "
+        "Shared Fixed α vs. Per-Task Adaptive target_kl",
+        fontsize=12.6,
         fontweight="bold",
-        y=0.985,
+        y=0.986,
     )
-    fig.text(
-        0.5,
-        0.010,
-        "Each seed: 50 paired episodes/goal (750 ep/task over 3 seeds). Shared fixed "
-        "α ≥ 1.0 collapses puzzle-4x4-play on every seed (60.1–67.7 pp drop), while "
-        "Adapt 0.3×tk hits 89.7±3.3% (s1) / 84.3±6.6% (m1).\n"
-        "Methodological note: CRL+AC {1,3,10} and CVAE Fixed {0.3,1,3} sweep shared "
-        "linear α, whereas CVAE Adapt sweeps per-task centered target_kl (nonlinear "
-        "dual map); bottom bars report per-grid spread, not equivalent linear widths.",
-        ha="center",
-        fontsize=8.0,
-        color="#444444",
-    )
-    fig.subplots_adjust(left=0.055, right=0.975, top=0.842, bottom=0.105)
+    fig.subplots_adjust(left=0.055, right=0.975, top=0.845, bottom=0.065)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=200)
+    fig.savefig(out_path, dpi=200, facecolor="white")
     plt.close(fig)
 
 
 def plot_multiseed_eval_curves(runs_dir: Path, out_path: Path):
-    """2x3 grid of 3-seed Mean ± SD 0->300k evaluation curves."""
+    """2x3 grid of 3-seed Mean & Min-Max 0->300k evaluation curves."""
     steps = [50, 100, 150, 200, 250, 300]
     xs = np.array([0] + steps)
 
     head_styles = [
-        ("adapt_3x", "head:adapt_3x", "#16a085", ":", "Adapt 3×tk (loose)"),
-        ("adapt_1x", "actor", "#0d9488", "--", "Adapt 1×tk (default)"),
-        ("adapt_0p3x", "head:adapt_0p3x", "#065f46", "-", "Adapt 0.3×tk (tight)"),
-        ("fixed_0p3", "head:fixed_0p3", "#60a5fa", ":", "Fixed α=0.3"),
-        ("fixed_1p0", "head:fixed_1p0", "#2563eb", "--", "Fixed α=1.0"),
-        ("fixed_3p0", "head:fixed_3p0", "#1e3a8a", "-", "Fixed α=3.0"),
+        ("fixed_0p3", "head:fixed_0p3", "#60a5fa", ":", "Shared Fixed α = 0.3"),
+        ("fixed_1p0", "head:fixed_1p0", "#1d4ed8", "-", "Shared Fixed α = 1.0"),
+        ("fixed_3p0", "head:fixed_3p0", "#1e3a8a", "--", "Shared Fixed α = 3.0"),
+        ("adapt_3x", "head:adapt_3x", "#34d399", ":", "Per-Task Adaptive 3×tk"),
+        ("adapt_1x", "actor", "#059669", "-", "Per-Task Adaptive 1×tk"),
+        ("adapt_0p3x", "head:adapt_0p3x", "#064e3b", "--", "Per-Task Adaptive 0.3×tk"),
     ]
 
-    fig, axes = plt.subplots(2, 3, figsize=(14.6, 8.0), sharex=True)
+    fig, axes = plt.subplots(2, 3, figsize=(14.6, 7.8), sharex=True, sharey=True)
 
     for col, (_ds, p2_lbl, hi_lbl, ms_pfx, short, _) in enumerate(CORE_TASKS):
         def load_seq(base_dir: Path, lbl: str):
@@ -538,19 +472,14 @@ def plot_multiseed_eval_curves(runs_dir: Path, out_path: Path):
             ax = axes[row, col]
             ax.spines["top"].set_visible(False)
             ax.spines["right"].set_visible(False)
-            ax.grid(True, linestyle="--", alpha=0.42, linewidth=0.8)
-            ax.set_xlim(0, 310)
+            ax.grid(True, linestyle="--", alpha=0.32, linewidth=0.8)
+            ax.set_xlim(0, 308)
             ax.set_xticks([0, 50, 100, 150, 200, 250, 300])
+            ax.set_ylim(-3.0, 105.0)
+            ax.set_yticks([0, 20, 40, 60, 80, 100])
             if row == 0:
-                ax.set_title(
-                    f"{short} (3 seeds)",
-                    fontsize=11.2,
-                    fontweight="bold",
-                    fontfamily="monospace",
-                    pad=6,
-                )
+                ax.set_title(short, fontsize=11.2, fontweight="bold", pad=7)
 
-            ymax = 0.1
             for hname, src, color, ls, _ in head_styles:
                 s0_seq = p2_seq if hname.startswith("adapt_") else hi_seq
                 curves = []
@@ -561,65 +490,61 @@ def plot_multiseed_eval_curves(runs_dir: Path, out_path: Path):
                                 "evaluation/overall_success"
                             ]
                         )
+                        * 100.0
                         for st in steps
                     ]
                     curves.append(ys)
                 arr = np.array(curves)
                 mean = arr.mean(axis=0)
-                sd = arr.std(axis=0, ddof=1)
                 ax.fill_between(
                     xs,
-                    np.clip(mean - sd, 0.0, 1.0),
-                    np.clip(mean + sd, 0.0, 1.0),
+                    arr.min(axis=0),
+                    arr.max(axis=0),
                     color=color,
-                    alpha=0.11,
+                    alpha=0.09,
                 )
-                ax.plot(xs, mean, color=color, ls=ls, lw=2.1)
-                ymax = max(ymax, float(np.max(mean + sd)))
+                ax.plot(xs, mean, color=color, ls=ls, lw=2.2)
 
-            top = min(1.06, max(0.45, ymax * 1.08))
-            ax.set_ylim(-0.02 * top, top)
             if col == 0:
                 ax.set_ylabel(
-                    f"Success Rate ({ev_mode})", fontsize=10.2, fontweight="bold"
+                    f"Success Rate (%) — {ev_mode}", fontsize=10.2, fontweight="bold"
                 )
             if row == 1:
-                ax.set_xlabel("Step (k)", fontsize=10)
+                ax.set_xlabel("Training Step (k)", fontsize=10.0)
 
+    # Column-major order for ncol=3: Row 1 = Shared Fixed, Row 2 = Per-Task Adaptive.
+    legend_order = [0, 3, 1, 4, 2, 5]
     legend_handles = [
-        Line2D([0], [0], color=color, ls=ls, lw=2.2, label=lbl)
-        for _, _, color, ls, lbl in head_styles
+        Line2D(
+            [0],
+            [0],
+            color=head_styles[i][2],
+            ls=head_styles[i][3],
+            lw=2.3,
+            label=head_styles[i][4],
+        )
+        for i in legend_order
     ]
     fig.legend(
         handles=legend_handles,
         loc="upper center",
-        bbox_to_anchor=(0.5, 0.946),
-        ncol=6,
+        bbox_to_anchor=(0.5, 0.942),
+        ncol=3,
         frameon=True,
-        edgecolor="#bbbbbb",
-        fontsize=8.6,
+        framealpha=0.95,
+        edgecolor="#dddddd",
+        fontsize=9.0,
     )
     fig.suptitle(
-        "3-Seed Evaluation Learning Curves (0–300k Steps, Mean ± SD): "
-        "CVAE Fixed {0.3, 1, 3} vs. Adaptive target_kl",
-        fontsize=12.8,
+        "3-Seed Learning Curves (0–300k, Mean & Min–Max): "
+        "Shared Fixed α vs. Per-Task Adaptive target_kl",
+        fontsize=12.6,
         fontweight="bold",
         y=0.985,
     )
-    fig.text(
-        0.5,
-        0.012,
-        "Shaded bands show ±1 SD across seed=0, 1, 2 (50k–250k: 10 ep/goal; "
-        "300k: 50 ep/goal paired CPU eval). Note universal slow-start of Fixed "
-        "α=0.3 at 50k on cube-single-noisy & universal collapse of Fixed α≥1.0 "
-        "on puzzle-4x4-play.",
-        ha="center",
-        fontsize=8.2,
-        color="#444444",
-    )
-    plt.tight_layout(rect=[0.01, 0.035, 0.99, 0.885])
+    plt.tight_layout(rect=[0.01, 0.015, 0.99, 0.865])
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_path, dpi=200)
+    fig.savefig(out_path, dpi=200, facecolor="white")
     plt.close(fig)
 
 

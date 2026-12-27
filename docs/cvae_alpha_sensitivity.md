@@ -171,11 +171,11 @@ Four consistent patterns emerge across the absolute-$\alpha$ curves:
 ### Full `0 → 300k` learning trajectories (`seed = 0`, 5 valid tasks)
 
 The two matched trajectory figures separate cross-task shared-grid behavior
-(Figure 1) from per-task local perturbation around each metric's interior peak
-(Figure 2). Note that Figure 1 pairs a **shared** fixed grid `{0.3, 1.0, 3.0}`
-against **per-task centered** adaptive targets `{3×, 1×, 0.3×} target_kl`; its
-300k spread badges summarize each trajectory family rather than comparing
-equivalent linear-multiplier widths.
+(top) from per-task local perturbation around each metric's interior peak
+(bottom). Note that the first figure pairs a **shared** fixed grid
+`{0.3, 1.0, 3.0}` against **per-task centered** adaptive targets
+`{3×, 1×, 0.3×} target_kl`, so the two sweeps do not represent equivalent
+linear-multiplier widths.
 
 ![Cross-task shared fixed grid vs. per-task adaptive learning curves](figures/cvae_fig14_shared_fixed_3alpha.png)
 
@@ -289,11 +289,11 @@ reflect distinct per-task `target_kl` centers (`0.25 / 0.15 / 0.10`), so at
 
 ![3-seed sensitivity curves and spread summary across Core 3 tasks](figures/cvae_multiseed_3tasks_sensitivity.png)
 
-*Caption note: In the figure above, CRL+AC `{1, 3, 10}` and CVAE Fixed
-`{0.3, 1, 3}` sweep a shared linear multiplier $\alpha$, whereas CVAE Adapt
-`{3×, 1×, 0.3×tk}` sweeps per-task centered `target_kl` values. The bottom bars
-report each sweep's observed spread and should not be read as an equivalent
-linear-multiplier width comparison between `target_kl` and CRL+AC $\alpha$.*
+*Caption note: Shaded bands and error whiskers show the min–max range around the
+3-seed mean. CRL+AC `{1, 3, 10}` and CVAE Fixed `{0.3, 1, 3}` sweep a shared
+linear multiplier $\alpha$, whereas CVAE Adapt `{3×, 1×, 0.3×tk}` sweeps
+per-task centered `target_kl` values. The bottom bars report per-seed mean
+spreads for each sweep rather than equivalent linear-multiplier widths.*
 
 ![3-seed evaluation learning curves from 0 to 300k steps](figures/cvae_multiseed_3tasks_eval_curves.png)
 
