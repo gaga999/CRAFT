@@ -173,7 +173,8 @@ actor and action MSE. The launcher selects them by default.
 goal-conditioned CVAE on the same CRL representation, with a BC prior and a
 separately guided actor (SPiRL-style). The latent manipulation configs are tuned per task
 ([findings](docs/method.md#manipulation-tuning)); fixed-vs-adaptive regularization
-sensitivity is documented in [cvae_alpha_sensitivity.md](docs/cvae_alpha_sensitivity.md).
+sensitivity and shared-critic latent-vs-direct-action comparisons are documented
+in [cvae_alpha_sensitivity.md](docs/cvae_alpha_sensitivity.md).
 The remaining tasks keep their CRAFT representation, data and schedule settings.
 
 ```text
