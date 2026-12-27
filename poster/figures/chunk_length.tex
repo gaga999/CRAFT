@@ -1,0 +1,52 @@
+% !TeX program = xelatex
+\RequirePackage{fix-cm}
+\documentclass{standalone}
+\usepackage{fontspec,pgfplots}
+\setmainfont{Arial}
+\pgfplotsset{compat=1.18}
+\definecolor{latent}{HTML}{2D4F89}
+
+% main (8349678), docs/action_chunk_length_ablation.md, Comparison with latent generation.
+% Eight shared environments. H=5 Action: Fresh success (777).
+% H=5 Latent: manipulation_analysis.md (Ours). All other scores: selection (12345).
+% H=5 executes the full chunk in both panels.
+% H is generated length. h is the number of actions executed before replanning.
+\pgfplotstableread{
+index directFive latentFive directFull latentFull
+0     54.6       74.8       54.6       74.8
+1     61.1       75.8       56.2       69.5
+2     48.4       61.4       15.7       31.4
+}\chunkScores
+
+\begin{document}
+\begin{minipage}{380.5mm}
+\centering\fontsize{34bp}{41bp}\selectfont
+\begin{tikzpicture}
+\pgfplotsset{chunk axis/.style={
+    scale only axis, width=449bp, height=250bp, anchor=south west,
+    ybar=8bp, bar width=54bp, ymin=0, ymax=100, xmin=-0.5, xmax=2.5,
+    xtick={0,1,2}, xticklabels={H = 5,H = 10,H = 25},
+    ytick={0,25,50,75,100}, yticklabels={0,25,50,75,100},
+    tick style={draw=none}, tick label style={font=\normalfont},
+    axis x line*=bottom, axis y line*=left, axis line style={line width=1bp},
+    ymajorgrids, grid style={black!18,line width=1bp},
+    title style={font=\bfseries,yshift=3bp}
+}}
+\begin{axis}[chunk axis,at={(0,0)},title={h = 5},ylabel={Success (\%)}]
+    \addplot[fill=black!27,draw=black!70,line width=1bp]
+        table[x=index,y=directFive] {\chunkScores};
+    \addplot[fill=latent,draw=latent] table[x=index,y=latentFive] {\chunkScores};
+\end{axis}
+\begin{axis}[chunk axis,at={(492bp,0)},title={h = H},yticklabels=\empty]
+    \addplot[fill=black!27,draw=black!70,line width=1bp]
+        table[x=index,y=directFull] {\chunkScores};
+    \addplot[fill=latent,draw=latent] table[x=index,y=latentFull] {\chunkScores};
+\end{axis}
+\end{tikzpicture}\par
+\vspace{6bp}
+\tikz\draw[fill=black!27,draw=black!70,line width=1bp] (0,0) rectangle (34bp,23bp);
+\ Action\hspace{26bp}
+\tikz\fill[latent] (0,0) rectangle (34bp,23bp);
+\ Latent (ours)\par
+\end{minipage}
+\end{document}

@@ -1,0 +1,10 @@
+% !TeX root = ../poster.tex
+\heading{Architecture}
+\noindent\makebox[\linewidth][c]{%
+  \includegraphics[width=\linewidth,height=\architectureheight,keepaspectratio]{figures/Architecture.png}%
+}
+\par\vspace{5mm}
+{\fontsize{34bp}{41bp}\selectfont
+\noindent\textcolor{sectionblue}{\textbullet\enspace\textbf{Contrastive learning}} — Using each chunk’s posterior mean, the critic learns to score its paired future goal higher than other goals in the batch.\par
+\vspace{2mm}
+\noindent\textcolor{sectionblue}{\textbullet\enspace\textbf{Action generation}} — The shared decoder reconstructs chunks from posterior samples and generates new ones from actor samples.\par}

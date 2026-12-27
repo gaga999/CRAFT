@@ -1,0 +1,21 @@
+% !TeX root = ../poster.tex
+\heading{Takeaway}
+\begingroup
+\fontsize{34bp}{40bp}\selectfont
+\begin{list}{\textcolor{sectionblue}{\textbullet}}{%
+  \setlength{\leftmargin}{8mm}%
+  \setlength{\labelwidth}{5mm}%
+  \setlength{\labelsep}{3mm}%
+  \setlength{\topsep}{0pt}%
+  \setlength{\parsep}{0pt}%
+  \setlength{\itemsep}{4mm}%
+}
+\item \textcolor{sectionblue}{\textbf{Leveraging critic representations improves policy performance.}}\\
+Generating action chunks in the critic’s latent space improves average success from 42.4\% to 54.0\%, outperforming all baselines in 15~of~16~environments.
+\item \textcolor{sectionblue}{\textbf{Latent policies retain their advantage over longer horizons.}}\\
+Even when executing full 25-step action chunks, Latent doubles the success rate of Action (31.4\% vs.~15.7\%).
+\item \textcolor{sectionblue}{\textbf{The decoder lets the actor focus on what to do next.}}\\
+The actor selects a latent, and the shared decoder translates it into coordinated actions. On Puzzle 3×3 Play, revealing the next button lifts Action from 40.4\% to 72.8\% but barely changes Latent (84.8\% to 82.8\%), suggesting that Latent already chooses good next~steps.
+\end{list}
+\vspace{4mm}
+\endgroup

@@ -1,0 +1,35 @@
+% !TeX program = xelatex
+\RequirePackage{fix-cm}
+\documentclass{standalone}
+\usepackage{fontspec,booktabs,array}
+\setmainfont{Arial}
+% actor_experiment, docs/ablation_puzzle.md at 7760a09. Puzzle 3x3 Play, seed 4242.
+% The critic ranks eight candidates. Reconstruction = extra encoder-decoder pass
+% on all candidates before ranking. The solver supplies a one-press subgoal.
+% Button rates describe unguided best-of-8 rollouts and omit the first press.
+\begin{document}
+\begin{minipage}{380.5mm}
+\fontsize{34bp}{38bp}\selectfont
+\setlength{\tabcolsep}{0pt}
+\setlength{\heavyrulewidth}{2bp}
+\setlength{\lightrulewidth}{1.2bp}
+\setlength{\aboverulesep}{4bp}
+\setlength{\belowrulesep}{4bp}
+\renewcommand{\arraystretch}{1.05}
+\noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lwc{161bp}wc{233bp}@{}}
+\toprule
+\textbf{Best of 8 (\%)} & \textbf{Action} & \textbf{Latent (ours)} \\
+\midrule
+\textit{Success} & & \\
+Prior candidates & 14.0 & \textbf{36.4} \\
+Actor candidates & 40.4 & \textbf{84.8} \\
+Actor + extra encoder–decoder pass & 55.6 & \textbf{85.2} \\
+Actor + oracle subgoal & 72.8 & \textbf{82.8} \\
+\midrule
+\textit{Actor’s presses} & & \\
+On a shortest solution ↑ & 68.4 & \textbf{82.9} \\
+Repeated ↓ & 19.9 & \textbf{15.9} \\
+\bottomrule
+\end{tabular*}
+\end{minipage}
+\end{document}
