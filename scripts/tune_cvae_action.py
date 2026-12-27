@@ -1,14 +1,16 @@
-"""Tune direct-action CVAE policies: train on shared GPUs, evaluate on CPU nodes.
+"""Tune direct-action CVAE policies: train on local GPUs, evaluate on local CPUs.
 
-"serve" owns training. It starts baselines in PLAN order and every setting queued
-with "half", "double" or "slow", several per GPU but never two compiling at once.
-It ends a trial by the stopping rules and pauses before the daily GPU quota is
-spent, resuming from the saved state after the reset. ROOT/pool.json maps GPU to
-slots, for example {"2": 4}, and may change while serving. Inspect each stopped
-trial, then queue another setting, "extend" it, or "confirm" the environment.
-"confirm" and "prior" evaluate over ssh on EVAL_HOSTS, never on the training host:
-concurrent JAX compilation there exhausts host threads and kills the trainers.
-Run from the repository root.
+    python scripts/tune_cvae_action.py serve --gpus 0,1 --jobs-per-gpu 1
+    python scripts/tune_cvae_action.py double scene_play --reason "KL at target"
+    python scripts/tune_cvae_action.py confirm scene_play --reason "plateau"
+
+"serve" owns training. It starts baselines in PLAN order (or only the given
+environment) and every setting queued with "half", "double", "slow", ..., never two
+compiling at once, and ends a trial by the stopping rules. Interrupt it to pause:
+running trials save their state and continue when it is started again. Inspect each
+stopped trial with report_cvae_action.py, then queue another setting, "extend" it, or
+"confirm" the environment. "confirm" and "prior" evaluate the five tasks in separate
+CPU processes. State lives in ROOT. Run from the repository root.
 """
 
 import argparse
@@ -16,8 +18,6 @@ import fcntl
 import json
 import math
 import os
-import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -29,21 +29,29 @@ from craft.config import load_config
 from craft.utils.checkpoint import read_checkpoint
 from craft.utils.runs import file_hash, write_json
 
-ROOT = Path("runs/cvae_action_tuning_11")
+ROOT = Path("runs/cvae_action_tuning")
 CONFIGS = Path("configs/cvae_action")
-# Baseline target KL, output mode, candidates, fixed historical latent Fresh (%).
+# Baseline target KL, output mode, candidates, latent success (%) of the comparison
+# table in docs/cvae_action_tuning.md.
 PLAN = {
+    "cube_single_play": (0.15, "mean", 1, 95.2),
     "cube_single_noisy": (0.10, "mean", 1, 99.2),
-    "cube_double_noisy": (0.05, "mean", 1, 24.8),
-    "puzzle_3x3_play": (0.25, "mean", 8, 78.4),
-    "scene_noisy": (0.05, "sample", 1, 30.0),
-    "scene_play": (0.15, "sample", 1, 46.0),
-    "puzzle_4x6_noisy": (0.25, "sample", 1, 24.0),
+    "cube_double_play": (0.15, "sample", 1, 61.2),
+    "cube_double_noisy": (0.05, "mean", 1, 35.2),
+    "cube_triple_play": (0.15, "sample", 1, 27.2),
+    "cube_triple_noisy": (0.05, "mean", 1, 3.2),
+    "cube_quadruple_play": (0.15, "sample", 1, 0.0),
+    "cube_quadruple_noisy": (0.10, "sample", 1, 0.0),
+    "puzzle_3x3_play": (0.25, "mean", 8, 84.8),
+    "puzzle_3x3_noisy": (0.50, "sample", 1, 100.0),
+    "puzzle_4x4_play": (0.25, "mean", 8, 76.8),
+    "puzzle_4x4_noisy": (0.25, "mean", 8, 73.6),
     "puzzle_4x5_play": (0.25, "mean", 8, 20.0),
-    "puzzle_4x5_noisy": (0.25, "mean", 8, 19.2),
-    "cube_triple_noisy": (0.05, "mean", 1, 1.6),
-    "cube_quadruple_play": (0.15, "sample", 1, None),
-    "cube_quadruple_noisy": (0.10, "sample", 1, None),
+    "puzzle_4x5_noisy": (0.25, "mean", 8, 20.0),
+    "puzzle_4x6_play": (0.25, "mean", 8, 29.6),
+    "puzzle_4x6_noisy": (0.25, "sample", 1, 27.2),
+    "scene_play": (0.15, "sample", 1, 63.2),
+    "scene_noisy": (0.05, "sample", 1, 47.2),
 }
 SCHEDULE = [
     "train.stages=[{name: joint, steps: 1000000}]",
@@ -55,7 +63,7 @@ SCHEDULE = [
     "data.prefetch_batches=1",
     "data.device_prefetch=1",
 ]
-# "quad", "oct" and "hex" extend HANDOFF for targets that 2x leaves below the KL floor
+# "quad", "oct" and "hex" are for targets that 2x leaves below the KL floor
 # set by the drifting prior, where alpha diverges.
 SETTINGS = {
     "baseline": 1,
@@ -75,20 +83,15 @@ THREADS = {
         "MKL_NUM_THREADS",
     )
 }
-RUNTIME = {
-    "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
-    "JAX_COMPILATION_CACHE_DIR": str((ROOT / "jax_cache").resolve()),
-    "MUJOCO_GL": "glfw",
-    "WANDB_MODE": "offline",
-    **THREADS,
-}
-# Pause below, and resume above, this remaining daily quota (GPU-seconds).
-QUOTA_PAUSE, QUOTA_RESUME = 600, 3600
-TRAIN_CORES = range(24)
-# CPU nodes without a shared file system. Inputs and sessions are copied with rsync.
-EVAL_HOSTS = ("ws8", "ws10")
-EVAL_ROOT = f"/var/tmp/{os.environ.get('USER', 'craft')}/craft_eval"
-EVAL_CORES = 4  # Per task.
+
+
+def runtime():
+    return {
+        "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+        "JAX_COMPILATION_CACHE_DIR": str((ROOT / "jax_cache").resolve()),
+        "WANDB_MODE": os.environ.get("WANDB_MODE", "offline"),
+        **THREADS,
+    }
 
 
 def read(path):
@@ -230,7 +233,7 @@ def candidates(group):
 
 
 def stop_reason(points):
-    """HANDOFF stopping rules on (step, hits of 50) rollouts, or None to continue."""
+    """Stopping rules on (step, hits of 50) rollouts, or None to continue."""
     hits = [h for _, h in points]
     # Sums over 150 episodes: 15 hits are 10 points and 6 hits are 4 points.
     sums = [sum(hits[i : i + 3]) for i in range(len(hits) - 2)]
@@ -266,8 +269,8 @@ def winners(selection):
     return [baseline] if baseline == best else [baseline, best]
 
 
-def evaluate(job, candidate, seed, *, episodes=50, policy="actor"):
-    """Run the five independent task streams concurrently on a CPU node."""
+def evaluate(job, candidate, seed, *, episodes=50, policy="actor", workers=5):
+    """Run the five independent task streams in separate CPU processes."""
     snapshot = Path(candidate["snapshot"])
     config = snapshot.parent / "config.yaml"
     root = ROOT / job["name"] / "evaluations"
@@ -300,7 +303,7 @@ def evaluate(job, candidate, seed, *, episodes=50, policy="actor"):
                 *overrides,
                 f"evaluation.task_ids=[{task}]",
             ]
-    sessions_by_task.update(execute(job, commands))
+    sessions_by_task.update(execute(job, commands, workers))
     digest = file_hash(snapshot)
     scores = {}
     for task, session in sorted(sessions_by_task.items()):
@@ -337,7 +340,7 @@ def evaluate(job, candidate, seed, *, episodes=50, policy="actor"):
     }
 
 
-def diagnose_prior(job, steps, reason):
+def diagnose_prior(job, steps, reason, workers=5):
     if job["phase"] != "review":
         raise ValueError("Prior diagnostics require an existing, stopped segment")
     group = job["groups"][-1]
@@ -353,13 +356,15 @@ def diagnose_prior(job, steps, reason):
         }
         if any(r["snapshot"] == snapshots[step] for r in prior):
             continue
-        result = evaluate(job, candidate, 0, episodes=10, policy="prior")
+        result = evaluate(
+            job, candidate, 0, episodes=10, policy="prior", workers=workers
+        )
         prior.append({**result, "reason": reason})
         save(job)
         print(step, result["metrics"])
 
 
-def confirm(job, reason):
+def confirm(job, reason, workers=5):
     if job["phase"] == "review":
         groups = job["groups"]
         if len(groups) == 1 and min(groups[0]["success"][-3:]) < 0.96:
@@ -374,7 +379,7 @@ def confirm(job, reason):
         save(job)
     if job["phase"] == "selection":
         for c in job["candidates"][len(job["selection"]) :]:
-            job["selection"].append(evaluate(job, c, 12345))
+            job["selection"].append(evaluate(job, c, 12345, workers=workers))
             save(job)
         # Persist the choice before the first fresh episode. Never rank on fresh data.
         job["locked"] = [
@@ -386,7 +391,7 @@ def confirm(job, reason):
     if job["phase"] != "fresh":
         raise ValueError("Cannot confirm an incomplete group")
     for c in job["locked"][len(job["fresh"]) :]:
-        job["fresh"].append(evaluate(job, c, 777))
+        job["fresh"].append(evaluate(job, c, 777, workers=workers))
         save(job)
     job["phase"] = "done"
     save(job)
@@ -473,104 +478,34 @@ def launch(job, command, environment):
     return entry, proc
 
 
-def ssh(host, *command):
-    return ["ssh", "-n", "-o", "BatchMode=yes", host, shlex.join(map(str, command))]
-
-
-def evaluation_host():
-    """The reachable node with the lowest five-minute load."""
-    loads = {}
-    for host in EVAL_HOSTS:
-        out = subprocess.run(
-            ssh(host, "cat", "/proc/loadavg"),
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-        if out.returncode == 0:
-            loads[host] = float(out.stdout.split()[1])
-    if not loads:
-        raise RuntimeError(f"No evaluation host reachable among {EVAL_HOSTS}")
-    return min(loads, key=loads.get)
-
-
-def push(host, inputs):
-    """Mirror the interpreter, packages, code and inputs below EVAL_ROOT."""
-    subprocess.run(ssh(host, "mkdir", "-p", f"{EVAL_ROOT}/python"), check=True)
-    copy = ["rsync", "-a", "--exclude=__pycache__"]
-    subprocess.run(
-        [*copy, f"{sys.base_prefix}/", f"{host}:{EVAL_ROOT}/python/"], check=True
-    )
-    packages = Path(sys.prefix) / "lib/python3.12/site-packages"
-    subprocess.run(
-        [
-            *copy,
-            "--relative",
-            *(".git", "src", "scripts", "pyproject.toml", "uv.lock"),
-            os.path.relpath(packages),
-            *inputs,
-            f"{host}:{EVAL_ROOT}/repo/",
-        ],
-        check=True,
-    )
-
-
-def execute(job, commands):
-    """Run the task shards of one checkpoint on a CPU node and copy sessions back."""
-    if not commands:
-        return {}
-    host = evaluation_host()
-    # evaluate() passes the config and snapshot as Path objects.
-    inputs = {str(a) for c in commands.values() for a in c if isinstance(a, Path)}
-    outputs = {a for a in inputs if "/evaluations/" in a}
-    push(host, sorted(inputs - outputs))
-    repo = f"{EVAL_ROOT}/repo"
-    environment = {
-        **RUNTIME,
-        "JAX_COMPILATION_CACHE_DIR": f"{EVAL_ROOT}/jax_cache",
-        "JAX_PLATFORMS": "cpu",
-        "PYTHONPATH": f"{repo}/src:{repo}/.venv/lib/python3.12/site-packages",
-    }
-    running = {}
-    first = EVAL_CORES * 5 * (os.getpid() % 7)
-    for i, (task, args) in enumerate(commands.items()):
-        low = first + EVAL_CORES * i
-        command = ssh(
-            host,
-            *("env", "-C", repo, *(f"{k}={v}" for k, v in environment.items())),
-            *("taskset", "-c", f"{low}-{low + EVAL_CORES - 1}"),
-            *(f"{EVAL_ROOT}/python/bin/python3.12", "-u", *args),
-        )
-        running[task] = launch(job, command, {})
-    results = {}
-    for task, (entry, proc) in running.items():
-        entry.update(exit=proc.wait(), end=time.time())
-        results[task] = entry
-        save(job)
-    sessions_by_task = {}
-    for task, entry in results.items():
-        log = Path(entry["log"])
-        if entry["exit"]:
-            raise RuntimeError(f"Exit {entry['exit']}, inspect {log} before retrying")
-        # stderr shares the log, so W&B messages can follow the session line.
-        prefix = "Session saved to "
-        saved = [
-            line.removeprefix(prefix)
-            for line in log.read_text().splitlines()
-            if line.startswith(prefix)
-        ]
-        if len(saved) != 1 or not saved[0].startswith(repo + "/"):
-            raise RuntimeError(f"Missing session in {log}")
-        (remote,) = saved
-        session = Path(os.path.relpath(remote, repo))
-        session.parent.mkdir(parents=True, exist_ok=True)
-        # The status file marks completion, so it must arrive after everything else.
-        for extra in (["--exclude=/status.json"], []):
-            subprocess.run(
-                ["rsync", "-a", *extra, f"{host}:{remote}/", f"{session}/"], check=True
-            )
-        sessions_by_task[task] = session
+def execute(job, commands, workers=5):
+    """Run the task shards of one checkpoint on the CPU, `workers` at a time."""
+    environment = {**runtime(), "JAX_PLATFORMS": "cpu"}
+    pending, sessions_by_task = list(commands.items()), {}
+    for i in range(0, len(pending), workers):
+        running = {
+            task: launch(job, [sys.executable, "-u", *args], environment)
+            for task, args in pending[i : i + workers]
+        }
+        for entry, proc in running.values():
+            entry.update(exit=proc.wait(), end=time.time())
+            save(job)
+        for task, (entry, _) in running.items():
+            log = Path(entry["log"])
+            if entry["exit"]:
+                raise RuntimeError(
+                    f"Exit {entry['exit']}, inspect {log} before retrying"
+                )
+            # stderr shares the log, so W&B messages can follow the session line.
+            prefix = "Session saved to "
+            saved = [
+                line.removeprefix(prefix)
+                for line in log.read_text().splitlines()
+                if line.startswith(prefix)
+            ]
+            if len(saved) != 1:
+                raise RuntimeError(f"Missing session in {log}")
+            sessions_by_task[task] = Path(os.path.relpath(saved[0]))
     return sessions_by_task
 
 
@@ -659,24 +594,22 @@ def settle(job, entry, code, stop):
     refresh(job)
     if stop:
         finish(job, stop)
-    elif code in (-signal.SIGINT, 128 + signal.SIGINT, -signal.SIGKILL):
-        # A pause, or the quota kill: continue from the last usable state.
+    elif code in (-signal.SIGINT, 128 + signal.SIGINT):
+        # A pause: continue from the last usable state.
         recover_training(job)
     else:
         job["phase"] = "failed"
     save(job)
 
 
-def quota():
-    """Remaining GPU-seconds today, or None when the service does not answer."""
+def alive(pid):
     try:
-        out = subprocess.run(
-            ["ws-status"], capture_output=True, text=True, timeout=60, check=False
-        )
-    except subprocess.TimeoutExpired:
-        return None
-    match = re.search(r"quota remaining: (\d+) secs", out.stdout)
-    return int(match[1]) if match else None
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 def rollouts(group):
@@ -694,17 +627,17 @@ def report(*message):
         stream.write(line + "\n")
 
 
-def serve():
-    running, paused, closing = {}, False, []
+def serve(names, gpus, jobs_per_gpu):
+    running, closing = {}, []
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: closing.append(True))
-    for name in PLAN:
+    for name in names:
         for entry in load(name)["history"]:
-            # A concurrent "confirm" only holds ssh clients here, which do not matter.
+            # A concurrent "confirm" runs evaluations, which do not matter here.
             if (
                 "scripts/train.py" in entry["command"]
                 and "exit" not in entry
-                and Path(f"/proc/{entry['pid']}").exists()
+                and alive(entry["pid"])
             ):
                 raise RuntimeError(f"Process {entry['pid']} of {name} is still alive")
     while True:
@@ -724,7 +657,6 @@ def serve():
                     group.get("stop", ""),
                     group.get("success"),
                 )
-                paused |= code == -signal.SIGKILL
                 continue
             refresh(job)
             save(job)
@@ -741,16 +673,8 @@ def serve():
                         r["stop"] = diverged(group)
                     if r["stop"]:
                         r["proc"].send_signal(signal.SIGINT)
-        left = quota()
-        if left is not None:
-            low = left < (QUOTA_RESUME if paused else QUOTA_PAUSE)
-            if low != paused:
-                report("quota", left, "pausing" if low else "resuming")
-            paused = low
-        pool = {} if paused or closing else read(ROOT / "pool.json")
-        for gpu in {r["gpu"] for r in running.values()}:
-            mine = [r for r in running.values() if r["gpu"] == gpu]
-            for r in mine[pool.get(gpu, 0) :]:
+        if closing:
+            for r in running.values():
                 if not r["stop"] and not r["paused"]:
                     r["paused"] = True
                     r["proc"].send_signal(signal.SIGINT)
@@ -759,22 +683,16 @@ def serve():
         # Compile one at a time: the newest child must log before the next starts.
         compiling = any(not ready(r) for r in running.values())
         used = [r["gpu"] for r in running.values()]
-        free = [g for g, n in pool.items() if used.count(g) < n]
-        waiting = [n for n in PLAN if n not in running]
+        free = [g for g in gpus if used.count(g) < jobs_per_gpu]
+        waiting = [n for n in names if n not in running]
         phases = {n: load(n)["phase"] for n in waiting}
         # Finish started environments before opening new ones.
         waiting = [n for n in waiting if phases[n] == "training"] + [
-            n for n in waiting if phases[n] == "assigned" and downloaded(n)
+            n for n in waiting if phases[n] == "assigned"
         ]
-        if free and waiting and not compiling:
+        if free and waiting and not compiling and not closing:
             start(waiting[0], free[0], running)
         time.sleep(20)
-
-
-def downloaded(name):
-    folder = Path("data/ogbench")
-    stem = name.replace("_", "-") + "-v0"
-    return all((folder / f"{stem}{s}.npz").exists() for s in ("", "-val"))
 
 
 def ready(r):
@@ -792,18 +710,16 @@ def start(name, gpu, running):
     except BlockingIOError:
         return  # A review command holds it. Try again on the next pass.
     if job["phase"] == "assigned":
-        schedule(job, "baseline", "HANDOFF baseline")
+        schedule(job, "baseline", "baseline")
     group = job["groups"][-1]
     if group.get("run"):
         recover_training(job)
     seen = len(rollouts(group)) if group.get("run") else 0
-    taken = {r["cores"] for r in running.values()}
-    cores = next(c for i in TRAIN_CORES[::2] if (c := f"{i},{i + 1}") not in taken)
     session = group.get("session")
     entry, proc = launch(
         job,
-        ["taskset", "-c", cores, sys.executable, "-u", *training_command(job)],
-        {**RUNTIME, "JAX_PLATFORMS": "cuda", "CUDA_VISIBLE_DEVICES": gpu},
+        [sys.executable, "-u", *training_command(job)],
+        {**runtime(), "JAX_PLATFORMS": "cuda", "CUDA_VISIBLE_DEVICES": gpu},
     )
     running[name] = {
         "job": job,
@@ -811,7 +727,6 @@ def start(name, gpu, running):
         "entry": entry,
         "proc": proc,
         "gpu": gpu,
-        "cores": cores,
         "session": session,
         "seen": seen,
         "stop": None,
@@ -835,6 +750,11 @@ def main():
         ],
     )
     parser.add_argument("environment", nargs="?", choices=PLAN)
+    parser.add_argument("--gpus", default="0", help="serve: comma-separated GPU IDs")
+    parser.add_argument("--jobs-per-gpu", type=int, default=1, help="serve")
+    parser.add_argument(
+        "--eval-jobs", type=int, default=5, help="confirm, prior: CPU processes at once"
+    )
     parser.add_argument("--reason")
     parser.add_argument("--prior-steps", type=int, nargs="+")
     args = parser.parse_args()
@@ -842,19 +762,25 @@ def main():
         parser.error("prior requires --prior-steps, which is only valid for prior")
     if args.action != "serve" and not (args.environment and args.reason):
         parser.error(f"{args.action} requires an environment and --reason")
+    gpus = args.gpus.split(",")
+    if not all(gpus) or len(set(gpus)) != len(gpus):
+        parser.error("--gpus requires distinct GPU IDs")
+    if args.jobs_per_gpu < 1 or args.eval_jobs < 1:
+        parser.error("--jobs-per-gpu and --eval-jobs must be positive")
     for name in PLAN:
         options(name, "baseline")
     (ROOT / "jax_cache").mkdir(parents=True, mode=0o700, exist_ok=True)
     if args.action == "serve":
         with (ROOT / "serve.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            serve()
+            names = [args.environment] if args.environment else list(PLAN)
+            serve(names, gpus, args.jobs_per_gpu)
         return
     with owner(args.environment) as job:
         if args.action == "prior":
-            diagnose_prior(job, args.prior_steps, args.reason)
+            diagnose_prior(job, args.prior_steps, args.reason, args.eval_jobs)
         elif args.action == "confirm":
-            confirm(job, args.reason)
+            confirm(job, args.reason, args.eval_jobs)
         else:
             schedule(job, args.action, args.reason)
             save(job)

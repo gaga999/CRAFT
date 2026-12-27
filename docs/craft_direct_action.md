@@ -1,4 +1,4 @@
-# Direct-action actor ablation
+# Deterministic direct action (CRAFT)
 
 Seven OGBench manipulation environments were rerun with CRAFT's deterministic
 direct-action actor for 1M updates each. The comparison uses the stored CVAE
@@ -18,13 +18,13 @@ configured training budget reported in the source table.
 
 | Environment | CRAFT action peak | CRAFT action at 1M | CVAE Selected | CVAE Fresh (± SE) | CVAE budget / evaluation | Peak gap (pp) |
 | --- | ---: | ---: | ---: | ---: | --- | ---: |
-| [Cube Single Play](../configs/output_action/cube_single_play.yaml) | 12% at 200k, 400k | 4% | 95.2% | 96.0% ± 1.2 pp | 200k / mean, 1 candidate | −83.2 |
-| [Cube Double Play](../configs/output_action/cube_double_play.yaml) | 0% at all points | 0% | 61.2% | 58.8% ± 3.1 pp | 300k / sample, 1 candidate | −61.2 |
-| [Cube Triple Play](../configs/output_action/cube_triple_play.yaml) | 0% at all points | 0% | 27.2% | 27.6% ± 2.8 pp | 800k / sample, 1 candidate | −27.2 |
-| [Puzzle 3×3 Noisy](../configs/output_action/puzzle_3x3_noisy.yaml) | 36% at 700k, 1M | 36% | 100.0% | 100.0% ± 0.0 pp | 320k / sample, 1 candidate | −64.0 |
-| [Puzzle 4×4 Play](../configs/output_action/puzzle_4x4_play.yaml) | 24% at 600k, 700k, 900k | 22% | 76.8% | 72.4% ± 2.8 pp | 650k / mean, 8 candidates | −52.8 |
-| [Puzzle 4×4 Noisy](../configs/output_action/puzzle_4x4_noisy.yaml) | 30% at 800k | 20% | 73.6% | 72.4% ± 2.8 pp | 220k / mean, 8 candidates | −43.6 |
-| [Puzzle 4×6 Play](../configs/output_action/puzzle_4x6_play.yaml) | 6% at 500k, 700k | 4% | 29.6% | 30.4% ± 2.9 pp | 400k / mean, 8 candidates | −23.6 |
+| [Cube Single Play](../configs/craft_action/cube_single_play.yaml) | 12% at 200k, 400k | 4% | 95.2% | 96.0% ± 1.2 pp | 200k / mean, 1 candidate | −83.2 |
+| [Cube Double Play](../configs/craft_action/cube_double_play.yaml) | 0% at all points | 0% | 61.2% | 58.8% ± 3.1 pp | 300k / sample, 1 candidate | −61.2 |
+| [Cube Triple Play](../configs/craft_action/cube_triple_play.yaml) | 0% at all points | 0% | 27.2% | 27.6% ± 2.8 pp | 800k / sample, 1 candidate | −27.2 |
+| [Puzzle 3×3 Noisy](../configs/craft_action/puzzle_3x3_noisy.yaml) | 36% at 700k, 1M | 36% | 100.0% | 100.0% ± 0.0 pp | 320k / sample, 1 candidate | −64.0 |
+| [Puzzle 4×4 Play](../configs/craft_action/puzzle_4x4_play.yaml) | 24% at 600k, 700k, 900k | 22% | 76.8% | 72.4% ± 2.8 pp | 650k / mean, 8 candidates | −52.8 |
+| [Puzzle 4×4 Noisy](../configs/craft_action/puzzle_4x4_noisy.yaml) | 30% at 800k | 20% | 73.6% | 72.4% ± 2.8 pp | 220k / mean, 8 candidates | −43.6 |
+| [Puzzle 4×6 Play](../configs/craft_action/puzzle_4x6_play.yaml) | 6% at 500k, 700k | 4% | 29.6% | 30.4% ± 2.9 pp | 400k / mean, 8 candidates | −23.6 |
 
 [CRAFT learning curves and all 70 rollout points](https://forge.coreweave.com/wandb/LACRL/craft/runs/craft-action-1m-20261218-summary)
 

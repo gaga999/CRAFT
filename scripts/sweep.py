@@ -3,7 +3,7 @@
     python scripts/sweep.py JOBS --out runs/sweep/r1 --steps 300000
 
 JOBS lines: `<name> <config> [key=value ...]`, where config is a YAML path or a
-name in configs/experiment. Members are vmapped, so they must
+name in configs/experiment or configs/locomotion. Members are vmapped, so they must
 share every array shape and static setting; the dataset, goal sampling, `seed` and
 `agent.{kl_weight,target_kl,reconstruction_weight,shift_weight,
 goal_corruption,weight_decay}` may differ.
@@ -64,10 +64,11 @@ def with_scalars(agent, values):
 
 
 def config_path(name):
-    """A YAML path, or the name of a shipped config in configs/experiment."""
+    """A YAML path, or the name of a config in configs/{experiment,locomotion}."""
     if name.endswith(".yaml"):
         return Path(name)
-    return Path("configs/experiment") / f"{name}.yaml"
+    path = Path("configs/locomotion") / f"{name}.yaml"
+    return path if path.exists() else Path("configs/experiment") / path.name
 
 
 def extended_schedule(saved, requested):

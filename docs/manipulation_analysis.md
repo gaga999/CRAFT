@@ -1,15 +1,14 @@
 # Manipulation results and failure analysis
 
-Scores of the CVAE checkpoints stored in `runs/best/<task>/` against Table 1 of
+Scores of the selected latent CVAE checkpoints against Table 1 of
 [Three Steps at a Time](https://arxiv.org/abs/2608.30640) (best method per row).
 Settings and their measured effects are in
 [method.md](method.md#manipulation-tuning). One training seed (0). "Ours" is
 the confirmed score: 50 episodes per task with episode seeds (12345) unused
 during tuning, which selected among several candidates, so it is slightly
-optimistic. `scripts/update_best.py --table` prints the same table from
-`runs/best`; each `result.json` there names its source run and checkpoint hash.
+optimistic.
 
-Every shipped config (`configs/experiment/<task>.yaml`) equals the stored run,
+Every shipped config (`configs/experiment/<task>.yaml`) equals the selected run,
 including its step count and evaluation variant. Evaluation uses the full
 OGBench goal observation; no reported result masks goal entries or uses the
 observation layout.
@@ -52,9 +51,12 @@ without masking, noise or augmentation. Critic goals are geometric
 {1, 3, 10} per environment and the best reported; Table 1 baselines are copied
 from the OGBench paper. OGBench reports goals reduced to objects
 (`-oraclerep`) as a separate setting, so arm masking (`goal_start`) is not
-comparable with Table 1 and is kept out of `runs/best`.
+comparable with Table 1 and is not reported there.
 
 ## Findings
+
+The critic ranking probes below used analysis scripts that are not included in the
+repository; oracle goals are in [`scripts/diagnose.py`](../scripts/diagnose.py).
 
 **puzzle-3x3-play: evaluation goals are out of distribution.** Evaluation goals
 carry a random gripper yaw that play data never shows (see
@@ -96,17 +98,14 @@ Executing 1 or 2 steps per chunk, sampling latents, or ranking 8-32 candidates
 by the critic gives 0-1% (base 1-3%), so execution is not the bottleneck.
 
 Shift negatives fix the critic's precision and roughly double confirmed success
-(3.2% -> 6.0-6.8%), still below Table 1. They are layout-aware, so the
-candidates are kept in `runs/final_masked`, not `runs/best`:
+(3.2% -> 6.0-6.8%), still below Table 1. They are layout-aware, so they
+are not counted as results:
 
 | cube-triple-noisy | 0 < 5 cm | 5 < 10 cm | 10 < 20 cm | Success (tuning seeds) |
 | --- | ---: | ---: | ---: | --- |
 | stored (600k) | 0.77 | 0.97 | 1.00 | 0.01-0.03 |
 | `negative`, 3-8 cm, weight 0.3-10 (120k) | 0.94-1.00 | 0.68-0.74 | 0.39-0.75 | at most 0.06 (400k); weight 0.3 confirmed 6.8% |
 | `rank`, 2-10 cm, weight 0.3-10 (100k) | 0.88-0.97 | 0.99-1.00 | 0.87-0.95 | at most 0.04 (400k); weight 10 confirmed 6.0%, the first successes on tasks 2-3 |
-
-The `rank` run is resumable from its 420k checkpoint
-(`runs/sweep/c3r/*/sessions/*/checkpoint.msgpack`, 600k planned).
 
 **Goal consistency helps noisy double cubes, not triple.** On cube-double-noisy
 it raised success from 21.6% to 35.2%; runs with the arm masked used a smaller

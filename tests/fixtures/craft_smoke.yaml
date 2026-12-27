@@ -1,4 +1,4 @@
-# CRAFT plumbing fixture on synthetic data for tests (shipped configs on this branch are CVAE).
+# CRAFT plumbing fixture on synthetic data for tests (configs/experiment is CVAE).
 seed: 0
 output_dir: runs/smoke
 agent:

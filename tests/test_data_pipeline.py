@@ -427,7 +427,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(reference.rng.bit_generator.state, ds.rng.bit_generator.state)
 
     def test_prefetch_config_validation_and_restore_contract(self):
-        for path in Path("configs/experiment").glob("*.yaml"):
+        for path in Path("configs").glob("*/*.yaml"):
             config = load_config(path)
             self.assertGreaterEqual(config["data"]["workers"], 0)
         for override in (

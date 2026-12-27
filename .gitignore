@@ -112,6 +112,6 @@ Desktop.ini
 /temp/
 *.tmp
 
-analysis
+/analysis/
 # Local experiment notes and drafts.
 /communications/

@@ -174,7 +174,7 @@ def comparison(folder):
     fig.text(
         0.05,
         1 - 1.05 / height,
-        "Success over 250 episodes per environment  ·  Evaluation seed 777 for action, 12345 for latent  ·  Action bars show ±1 episode SE",
+        "250 episodes per environment  ·  Seed 777 for action, 12345 for latent (4242 on Puzzle 3×3 Play)  ·  Bars: ±1 episode SE",
         size=12,
         color=GRAY,
     )
