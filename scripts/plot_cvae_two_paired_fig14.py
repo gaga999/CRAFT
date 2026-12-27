@@ -82,10 +82,6 @@ def load_curve(runs_dir: Path, run_group: str, label: str, src: str, ev_mode: st
     return np.array(ys)
 
 
-def spread(vals):
-    return max(vals) - min(vals)
-
-
 def plot_shared_grid_fig14(runs_dir: Path, out_path: Path):
     """Cross-task shared fixed {0.3, 1.0, 3.0} vs. per-task adaptive {3x, 1x, 0.3x}."""
     fig, axes = plt.subplots(2, 5, figsize=(17.6, 7.6), sharex=True, sharey=True)
