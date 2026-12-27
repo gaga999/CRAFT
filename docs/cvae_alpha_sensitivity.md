@@ -3,7 +3,7 @@
 **Core takeaway:** Latent CVAE policies are substantially more robust to regularization choices across tasks, while carefully tuned direct-action policies can achieve competitive or even higher peak performance. Across two controlled multi-head studies (300k joint updates, no early stopping, no goal augmentations, 50 paired episodes/goal at 300k), this robustness-vs.-peak tradeoff breaks down into two findings:
 
 1. **Why adaptive `target_kl` matters inside latent space (Part 1):** Fixed-$\alpha$ latent policies avoid severe loose-end collapse on most tasks, but their right-hand over-regularization cliff shifts by >10× across tasks (`7.6–10.7×` in converged $\alpha^*$ across 3 seeds). Adaptive dual descent absorbs this cross-task scale shift and shields loose settings early in training, provided `target_kl` remains above the task's KL floor.
-2. **Why latent space matters relative to direct-action (Part 2):** Under a shared critic and identical 5-point regularization grids, Latent beats Direct-Action on 5-point fixed-$\alpha$ mean on **6/6 environments** (both `sample/1` and `mean/1`) and across all Stage-2 multi-seed replications. Direct-Action matches or exceeds Latent at narrow `mean/1` peaks on several tasks (`puzzle-4x4-play`, `antmaze`, `cube-double`), but shows three recurring vulnerabilities: narrow double-sided cliffs, a large `sample/1` penalty, and systematic adaptive divergence at low `target_kl` (`8/8` at `0.05`, `3/8` at `0.15`, `0/24` at `0.30–1.00`).
+2. **Why latent space matters relative to direct-action (Part 2):** Under a shared critic and identical 5-point regularization grids, Latent beats Direct-Action on 5-point fixed-$\alpha$ mean on **6/6 environments** (both `sample/1` and `mean/1`) and across all multi-seed replications. Direct-Action matches or exceeds Latent at narrow `mean/1` peaks on several tasks (`puzzle-4x4-play`, `antmaze`, `cube-double`), but shows three recurring vulnerabilities: narrow double-sided cliffs, a large `sample/1` penalty, and systematic adaptive divergence at low `target_kl` (`8/8` at `0.05`, `3/8` at `0.15`, `0/24` at `0.30–1.00`).
 
 ## Comparison taxonomy and shared protocol
 
@@ -22,9 +22,9 @@ Unified manipulation architecture (`latent_dim = 8`, `action_encoder = 128×4`, 
 
 ### Absolute-$\alpha$ inverted-U (`seed = 0`, 300k)
 
-Combining per-task centered Pass-2 sweeps (`{0.3×, 1×, 3×} α*`) with Phase-3A high-$\alpha$ probes (`{0.3, [0.5], 1.0, 3.0, [10.0]}`) traces the full inverted-U on all five valid environments (values are `sample/1` / `mean/1` %; `mean/8` in parentheses for `puzzle-4x4`):
+Combining per-task centered sweeps (`{0.3×, 1×, 3×} α*`, where $\alpha^*$ is each task's converged adaptive $\alpha$ at its default `target_kl`) with shared high-$\alpha$ probes (`{0.3, [0.5], 1.0, 3.0, [10.0]}`) traces the full inverted-U across all five tasks above the critic ceiling (values are `sample/1` / `mean/1` %; `mean/8` in parentheses for `puzzle-4x4`):
 
-| Task (`kl_w`, `γ`, `tk_1x`, Pass-1 $\alpha^*$) | `0.3× α*` | `1× α*` | `α = 0.3` | `α = 1.0` | `α = 3.0` | `α = 10.0` | Cliff onset (`q/(α·BC)`, `cos`) |
+| Task (`kl_w`, `γ`, `tk_1x`, baseline $\alpha^*$) | `0.3× α*` | `1× α*` | `α = 0.3` | `α = 1.0` | `α = 3.0` | `α = 10.0` | Cliff onset (`q/(α·BC)`, `cos`) |
 |---|---|---|---|---|---|---|---|
 | [`puzzle-4x4-play`](../configs/experiment/puzzle_4x4_play.yaml) (`0.01, 0.98, 0.25, 0.054`) | 57.6 / 45.6 (54.4) | 70.0 / 64.0 (64.4) | **77.6 / 74.8** (85.2) | 14.4 / 22.4 (84.0) | 0.8 / 0.0 (51.6) | —* | `0.5→1.0` (`1.35→0.74`, `-0.09→+0.03`) |
 | [`puzzle-4x4-noisy`](../configs/experiment/puzzle_4x4_noisy.yaml) (`0.1, 0.98, 0.25, 0.092`) | 40.0 / 29.6 (39.6) | **51.6** / 33.2 (56.4) | 40.4 / **55.2** (78.0) | 1.6 / 10.0 (60.0) | 0.0 / 0.8 (45.6) | 0.0 / 0.4 (44.0) | `1.0→3.0` (`1.27→0.43`, `-0.16→-0.03`) |
@@ -40,9 +40,9 @@ Combining per-task centered Pass-2 sweeps (`{0.3×, 1×, 3×} α*`) with Phase-3
 - **Left-side protection & Play/Noisy split:** Even at `α = 0.016–0.169`, latent policies stay at `22.8–76.0%`, whereas action-space CRL+AC (`H = 5`, `α = 1`) drops to `3.1%` on `cube-single-play` and `6.8%` on `puzzle-4x4-play` (scoring `18.0%`, `42.5%`, and `65.3%` on `scene-play`, `puzzle-4x4-noisy`, and `cube-single-noisy`; [crl_ac_alpha_fig14.csv](data/crl_ac_alpha_fig14.csv)). On Noisy tasks, tightening $\alpha$ depresses `sample/1` while `mean/1` stays near ceiling; on `puzzle-4x4`, `mean/8` reranking masks single-sample collapse (`84.0%` at `α = 1.0` where `sample/1 = 14.4%`).
 - **Adaptive KL-floor failure (`0.1× target_kl`):** On `puzzle-4x4-play`, `target_kl = 0.025` fell below its `~0.030` KL floor, driving $\alpha \to 1.53 \times 10^{17}$ (`0.0%`). The other four tasks had lower floors (`0.0028–0.0063`) and converged finitely, though over-regularized on `sample/1`.
 
-### Three-seed confirmation (`seed = 0, 1, 2`, Core 3 tasks)
+### Three-seed confirmation (`seed = 0, 1, 2`, 3 representative tasks)
 
-Six heads (`fixed_{0p3,1p0,3p0}` on a shared grid and `adapt_{3x,1x,0p3x}` around each task's `target_kl`) were evaluated across 3 seeds (750 episodes/head/task). On `seed = 0`, the shared fixed heads come from Phase 3A and the adaptive heads come from Pass 2 (two separate runs); on `seed = 1, 2`, all six heads share one critic in a single run. Converged $\alpha^*$ is tightly reproducible within each task (`1.0–13.8%` CV) while shifting **`7.6–10.7×`** between `puzzle-4x4-play` (`0.058 ± 0.003` at `1×`) and `cube-single-noisy` (`0.565 ± 0.006` at `1×`), consistent with a structural cross-task gradient-scale shift.
+Six heads (`fixed_{0p3,1p0,3p0}` on a shared grid and `adapt_{3x,1x,0p3x}` around each task's `target_kl`) were evaluated across 3 seeds (750 episodes/head/task). On `seed = 0`, the shared fixed-$\alpha$ heads and the per-task adaptive heads come from two separate runs; on `seed = 1, 2`, all six heads share one critic in a single run. Converged $\alpha^*$ is tightly reproducible within each task (`1.0–13.8%` CV) while shifting **`7.6–10.7×`** between `puzzle-4x4-play` (`0.058 ± 0.003` at `1×`) and `cube-single-noisy` (`0.565 ± 0.006` at `1×`), consistent with a structural cross-task gradient-scale shift.
 
 | Head (`sample/1` / `mean/1` 3-seed mean %) | `puzzle-4x4-play` | `scene-play` | `cube-single-noisy` | 3-task mean (`s1` / `m1`) | Worst task (`s1` / `m1`) |
 |---|---|---|---|---|---|
@@ -53,7 +53,7 @@ Six heads (`fixed_{0p3,1p0,3p0}` on a shared grid and `adapt_{3x,1x,0p3x}` aroun
 | Per-Task Adaptive `1×tk` *(default)* | 73.5 / 61.6 | 37.6 / 35.1 | **88.1 / 99.2** | 66.4 / 65.3 | 37.6 / 35.1 |
 | Per-Task Adaptive `0.3×tk` *(tight)* | **89.7 / 84.3** | 44.7 / 41.9 | 71.6 / 99.1 | **68.7 / 75.1** | **44.7 / 41.9** |
 
-![3-seed regularization sensitivity across Core 3 tasks](figures/cvae_multiseed_3tasks_sensitivity.png)
+![3-seed regularization sensitivity across 3 representative tasks](figures/cvae_multiseed_3tasks_sensitivity.png)
 
 *Shaded bands and whiskers show the min–max range around the 3-seed mean. CRL+AC `{1, 3, 10}` and CVAE Fixed `{0.3, 1, 3}` use shared cross-task grids; CVAE Adaptive uses per-task `target_kl` centers (`0.25 / 0.15 / 0.10`).*
 
@@ -69,36 +69,36 @@ To isolate the actor output space without cross-run critic drift or early-stoppi
 
 - **Latent branch:** `prior_latent` (`KL(sg q || p)`) + latent actor heads decoded by `D(s, z)` (`256×3` manipulation, `512×3` `antmaze`).
 - **Direct-Action branch:** `action_prior` (`action_nll` in pre-tanh space; [action_prior.py](../src/craft/losses/action_prior.py)) + action actor heads mapped by `tanh`, capacity-matched to `Latent + decoder` (`262–265×7` manipulation, `519×7` `antmaze`).
-- **Symmetric grids (no per-task selected $\alpha$):** Both branches sweep the **same 5-point fixed-$\alpha$ grid** `{0.03, 0.1, 0.3, 1.0, 3.0}` (shifted together to `{0.1, 0.3, 1.0, 3.0, 10.0}` for Stage-2 `antmaze`, where Latent peaked on the `3.0` boundary) and the **same 5-point `target_kl` grid** `{0.05, 0.15, 0.30, 0.50, 1.00}` (`{0.15..2.0}` in Stage-1 `antmaze`; Stage-1 `cube-double-play` and `puzzle-3x3-play` used the earlier 13-head layout with 2 Action adaptive heads).
+- **Symmetric grids (no per-task selected $\alpha$):** Both branches sweep the **same 5-point fixed-$\alpha$ grid** `{0.03, 0.1, 0.3, 1.0, 3.0}` (shifted together to `{0.1, 0.3, 1.0, 3.0, 10.0}` for the multi-seed `antmaze` replication, where Latent peaked on the `3.0` boundary) and the **same 5-point `target_kl` grid** `{0.05, 0.15, 0.30, 0.50, 1.00}` (`{0.15..2.0}` in the single-seed `antmaze` run; the single-seed `cube-double-play` and `puzzle-3x3-play` runs used an earlier 13-head layout with 2 Action adaptive heads).
 
-### Stage 1 (6 environments, `seed = 0`) and Stage 2 multi-seed status
+### Single-seed 6-environment sweep and multi-seed replication
 
 | Environment (`exec`, setup) | 5-pt Fixed `s1` (Lat / Act) | 5-pt Fixed `m1` (Lat / Act) | Best Head `s1` (Lat / Act) | Best Head `m1` (Lat / Act) | `prior:s/8` (Lat / Act) | `rt_gap @ α=0.03` (Lat / Act / data) |
 |---|---:|---:|---:|---:|---:|---|
 | `cube-double-play` (`5`, `kl_w=0.1`) | **33.0** / 13.8 | **34.9** / 27.0 | **52.8** / 40.8 | 49.2 / **66.4** | **22.0** / 14.0 | 0.35 / 0.99 / 0.029 |
-| `puzzle-3x3-play` (`5`, `γ=0.98, bal`) | **39.3** / 21.1 | **35.8** / 18.7 | **71.2** / 41.2 | **67.6** / 39.6 | **59.2** / 22.8 | 0.35 / 0.72 / 0.004 |
+| `puzzle-3x3-play` (`5`, `γ=0.98, bal. NCE`) | **39.3** / 21.1 | **35.8** / 18.7 | **71.2** / 41.2 | **67.6** / 39.6 | **59.2** / 22.8 | 0.35 / 0.72 / 0.004 |
 | `puzzle-4x4-play` (`5`, `γ=0.98, wd=0.3`) | **44.2** / 32.9 | **42.3** / 35.4 | 86.4 / **96.0** | 82.0 / **95.6** | **52.0** / 16.4 | 0.11 / 1.13 / 0.006 |
-| `antmaze-large-nav` (`1`, `γ=0.99, bal`) | **36.0** / 13.0 | **35.1** / 28.7 | **62.8** / 47.6 | 63.2 / **77.2** | **60.4** / 0.8 | 1.63 / 2.97 / −0.047 |
+| `antmaze-large-nav` (`1`, `γ=0.99, bal. NCE`) | **36.0** / 13.0 | **35.1** / 28.7 | **62.8** / 47.6 | 63.2 / **77.2** | **60.4** / 0.8 | 1.63 / 2.97 / −0.047 |
 | `scene-noisy` (`5`, `kl_w=1.0`) | **29.8** / 6.6 | **24.6** / 10.5 | **39.2** / 18.8 | **36.8** / 30.8 | **28.8** / 5.6 | 0.24 / 0.89 / 0.054 |
 | `scene-play` (`5`, `kl_w=0.01`) | **34.8** / 16.6 | **33.4** / 21.8 | **49.6** / 43.2 | **45.6** / 43.6 | **45.2** / 29.2 | 0.27 / 0.64 / 0.007 |
 
-![Stage 1 dual-space fixed-alpha and target_kl sensitivity](figures/cvae_lat_vs_act_fixed_alpha.png)
+![Single-seed 6-environment dual-space fixed-alpha and target_kl sensitivity](figures/cvae_lat_vs_act_fixed_alpha.png)
 
-Pre-registered **Stage-2 multi-seed replication** (`antmaze-shift n=3`, `scene-noisy n=3`, `puzzle-4x4-play n=2/3` with `s2` CPU eval finishing, `cube-double-play s1/s2` training in progress):
+**Multi-seed replication** across three representative tasks (`antmaze-shift n=3`, `scene-noisy n=3`, `puzzle-4x4-play n=2/3` with `seed = 2` evaluation finishing, `cube-double-play s1/s2` training in progress):
 
-| Stage-2 Task (seeds) | 5-pt Fixed `s1` (Lat / Act) | 5-pt Fixed `m1` (Lat / Act) | Peak Fixed `s1` (Lat / Act) | Peak Fixed `m1` (Lat / Act) | `target_kl` Div. (Lat / Act) | `prior:s/8` (Lat / Act) |
+| Task (seeds) | 5-pt Fixed `s1` (Lat / Act) | 5-pt Fixed `m1` (Lat / Act) | Peak Fixed `s1` (Lat / Act) | Peak Fixed `m1` (Lat / Act) | `target_kl` Div. (Lat / Act) | `prior:s/8` (Lat / Act) |
 |---|---:|---:|---:|---:|---:|---:|
 | `antmaze-large-nav` shifted (`n=3`) | **45.0** / 12.2 | **44.4** / 34.6 | **60.1** / 38.3 | 61.2 / **64.8** | **0/15** / 3/15 | **57.3** / 0.7 |
 | `scene-noisy` (`n=3`) | **31.4** / 7.7 | **26.1** / 12.2 | **39.5** / 17.6 | **34.9** / 32.8 | **0/15** / 6/15 | **31.1** / 8.7 |
 | `puzzle-4x4-play` (`n=2/3`) | **44.4** / 36.8 | **41.4** / 37.9 | 76.2 / **97.0** | 69.0 / **96.8** | **0/10** / 2/10 | **50.8** / 17.6 |
 
-![Stage 2 multi-seed dual-space sensitivity](figures/cvae_lat_vs_act_multiseed_sensitivity.png)
+![Multi-seed dual-space sensitivity](figures/cvae_lat_vs_act_multiseed_sensitivity.png)
 
 ### Diagnostic mechanisms and open ablations
 
 The diagnostics below come from observational logging on the shared-critic runs rather than controlled single-factor ablations; we therefore state what the evidence strongly suggests alongside the remaining open controls.
 
-1. **Late-stage adaptive Action collapse is concentrated at low `target_kl` and is consistent with `action_prior` overfitting:** Well-tuned **fixed-$\alpha$ Action** heads are generally stable through 300k (`puzzle-4x4` `α = 0.1` climbs to `96–98%` across seeds; `antmaze` `α = 1.0` holds `61–77%` `mean/1` without late collapse). Severe late drops (`−17` to `−82 pp`) and `α > 1e19` blowups occur specifically on **adaptive `target_kl` Action** heads—and are tightly concentrated at low `target_kl` across Stage 2's shared 5-point grid (`0/40` Latent divergences overall):
+1. **Late-stage adaptive Action collapse is concentrated at low `target_kl` and is consistent with `action_prior` overfitting:** Well-tuned **fixed-$\alpha$ Action** heads are generally stable through 300k (`puzzle-4x4` `α = 0.1` climbs to `96–98%` across seeds; `antmaze` `α = 1.0` holds `61–77%` `mean/1` without late collapse). Severe late drops (`−17` to `−82 pp`) and `α > 1e19` blowups occur specifically on **adaptive `target_kl` Action** heads—and are tightly concentrated at low `target_kl` across the multi-seed shared 5-point grid (`0/40` Latent divergences overall):
 
    | `target_kl` | `0.05` | `0.15` | `0.30` | `0.50` | `1.00` | Total |
    |---|---:|---:|---:|---:|---:|---:|
@@ -112,7 +112,7 @@ The diagnostics below come from observational logging on the shared-critic runs 
 
 ![OOD critic exploitation and sampling manifold drift](figures/cvae_lat_vs_act_ood_diagnostics.png)
 
-3. **Prior candidate quality and right-hand gradient suppression:** Single-draw imitation (`prior:sample/1`) is low for both spaces on manipulation (`0–10%`), whereas **`prior_latent:sample/8` outperforms `prior_action:sample/8` on 6/6 tasks** (`22–60%` vs. `0.8–29%`), consistent with the decoder producing more coherent multi-modal chunk candidates. On manipulation's tight end, Action's effective gradient ratio `r = ‖g_Q‖ / (α ‖g_KL‖)` drops to `0.015–0.18` at `α = 1.0` (below `0.1` on `cube-double`, `scene-play`, and `scene-noisy`, and `0.11–0.18` on `puzzle-4x4` and `puzzle-3x3`) and to `0.005–0.058` across all five manipulation tasks at `α = 3.0` (vs. `0.96–2.95` at `α = 1.0` and `0.33–0.96` at `α = 3.0` for Latent), matching Action's earlier right-hand cutoff; on `antmaze`, both stay larger (`1.33 → 0.50` Action vs. `2.65 → 2.27` Latent), consistent with its higher optimal $\alpha$. See supplementary [prior decomposition & gradient ratio](figures/cvae_lat_vs_act_prior_decomp.png) and [Stage-2 multi-seed learning curves](figures/cvae_lat_vs_act_multiseed_curves.png).
+3. **Prior candidate quality and right-hand gradient suppression:** Single-draw imitation (`prior:sample/1`) is low for both spaces on manipulation (`0–10%`), whereas **`prior_latent:sample/8` outperforms `prior_action:sample/8` on 6/6 tasks** (`22–60%` vs. `0.8–29%`), consistent with the decoder producing more coherent multi-modal chunk candidates. On manipulation's tight end, Action's effective gradient ratio `r = ‖g_Q‖ / (α ‖g_KL‖)` drops to `0.015–0.18` at `α = 1.0` (below `0.1` on `cube-double`, `scene-play`, and `scene-noisy`, and `0.11–0.18` on `puzzle-4x4` and `puzzle-3x3`) and to `0.005–0.058` across all five manipulation tasks at `α = 3.0` (vs. `0.96–2.95` at `α = 1.0` and `0.33–0.96` at `α = 3.0` for Latent), matching Action's earlier right-hand cutoff; on `antmaze`, both stay larger (`1.33 → 0.50` Action vs. `2.65 → 2.27` Latent), consistent with its higher optimal $\alpha$. See supplementary [prior decomposition & gradient ratio](figures/cvae_lat_vs_act_prior_decomp.png) and [multi-seed learning curves](figures/cvae_lat_vs_act_multiseed_curves.png).
 
 ---
 
@@ -121,7 +121,7 @@ The diagnostics below come from observational logging on the shared-critic runs 
 - **Latent CVAE default:** Use `target_kl ∈ [0.05, 0.15]` with an explicit `max_alpha` cap to avoid both loose-end seed variance and KL-floor blowup.
 - **If using Direct-Action:** Avoid adaptive `target_kl` unless `action_prior` overfitting is controlled; tune fixed $\alpha$ narrowly per task (`~0.1–0.3` manipulation, `~1.0` `antmaze`) and evaluate with deterministic `mean/1`.
 - **W&B Part-1 evidence (`LACRL/craft`, group `cvae-latent-alpha-20261224`):** [summary run](https://forge.coreweave.com/wandb/LACRL/craft/runs/cvae-latent-alpha-20261224-summary) (17 multi-head runs, 102 heads, `resolved_config.yaml`, `paired_eval/*`). Digitized CRL+AC Fig. 14 table: [crl_ac_alpha_fig14.csv](data/crl_ac_alpha_fig14.csv) ([read_crl_ac_alpha.py](../scripts/read_crl_ac_alpha.py)).
-- **W&B Part-2 evidence (`LACRL/craft`, group `cvae-latent-vs-action-20261227`):** [summary run](https://forge.coreweave.com/wandb/LACRL/craft/runs/cvae-latent-vs-action-20261227-summary) (12 dual-space multi-head runs: 6 Stage-1 + 6 Stage-2, 229 heads, `resolved_config.yaml`, `paired_eval/*`, curated tables & figures).
+- **W&B Part-2 evidence (`LACRL/craft`, group `cvae-latent-vs-action-20261227`):** [summary run](https://forge.coreweave.com/wandb/LACRL/craft/runs/cvae-latent-vs-action-20261227-summary) (12 dual-space multi-head runs: 6 single-seed + 6 multi-seed replications, 229 heads, `resolved_config.yaml`, `paired_eval/*`, curated tables & figures).
 
 ```bash
 # Paired multi-head evaluation (auto-detects execution_length & single/dual space):

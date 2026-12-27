@@ -1,4 +1,4 @@
-"""Plot CVAE alpha sensitivity curves (Pass 2 + Phase 3A) and CRL+AC Fig. 14 references.
+"""Plot CVAE alpha sensitivity curves (centered + high-alpha sweeps) and CRL+AC Fig. 14 references.
 
 Reads verified local CSV/JSON artifacts directly (no hardcoded evaluation scores)
 and writes PNG figures to `--out-dir` (default: `docs/figures/`).
@@ -342,7 +342,7 @@ def plot_fig1_relative_span(fig14, cvae, out_path: Path):
         0.5,
         0.012,
         "* Note: puzzle-3x3-noisy uses unified binary_nce (critic AUC 0.75, ceiling "
-        "~19%) with Scheme B center target_kl=0.15. CRL+AC Fig. 14 uses a shared "
+        "~19%) with overridden center target_kl=0.15. CRL+AC Fig. 14 uses a shared "
         "{1,3,10} grid (3 seeds, 1M); CVAE uses 6-head shared-rep (seed=0, 300k, "
         "50 ep/goal).",
         ha="center",
@@ -356,7 +356,7 @@ def plot_fig1_relative_span(fig14, cvae, out_path: Path):
 
 
 def load_cvae_high_alpha(hi_root: Path):
-    """Load optional Phase 3A high-alpha runs (50-ep merged summary/result)."""
+    """Load optional high-alpha fixed-grid runs (50-ep merged summary/result)."""
     mapping = {
         "puzzle-4x4-play-v0": (
             "puzzle-4x4-play-hi-s0",
@@ -414,7 +414,7 @@ def load_cvae_high_alpha(hi_root: Path):
 
 
 def plot_fig2_absolute_alpha(cvae, out_path: Path, hi=None):
-    """2x3 grid on a shared log-scale absolute alpha axis (Pass 2 + Phase 3A)."""
+    """2x3 grid on a shared log-scale absolute alpha axis (centered + high-alpha sweeps)."""
     hi = hi or {}
     fig, axes = plt.subplots(2, 3, figsize=(14.6, 7.8), sharey=True, sharex=True)
     colors = {

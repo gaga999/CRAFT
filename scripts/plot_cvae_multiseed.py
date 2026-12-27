@@ -1,4 +1,4 @@
-"""Plot 3-seed (seed=0, 1, 2) Core 3 CVAE sensitivity and learning-curve figures.
+"""Plot 3-seed (seed=0, 1, 2) CVAE sensitivity and learning-curve figures across 3 tasks.
 
 Writes to `--out-dir` (default: `docs/figures/`):
   1. `cvae_multiseed_3tasks_sensitivity.png`
@@ -6,10 +6,10 @@ Writes to `--out-dir` (default: `docs/figures/`):
        showing shared CVAE Fixed {0.3, 1.0, 3.0}, per-task CVAE Adaptive
        {3x, 1x, 0.3x target_kl}, and shared CRL+AC H=3/5 reference curves.
      Bottom row (2 panels): Per-seed Mean & Min-Max whiskers for Max-Min Spread
-       and Best-Mean Penalty across Core 3 + 3-Task Mean.
+       and Best-Mean Penalty across the 3 tasks + 3-Task Mean.
   2. `cvae_multiseed_3tasks_eval_curves.png`
      2x3 grid of 3-seed Mean & Min-Max evaluation learning curves (0->300k steps,
-     top: sample/1, bottom: mean/1) for all 6 heads on Core 3 tasks.
+     top: sample/1, bottom: mean/1) for all 6 heads on the 3 tasks.
 """
 
 import argparse
@@ -425,7 +425,7 @@ def plot_multiseed_sensitivity(runs_dir: Path, fig14_csv: Path, out_path: Path):
         fontsize=8.6,
     )
     fig.suptitle(
-        "3-Seed Regularization Sensitivity (Core 3 Tasks, Mean & Min–Max): "
+        "3-Seed Regularization Sensitivity (3 Tasks, Mean & Min–Max): "
         "Shared Fixed α vs. Per-Task Adaptive target_kl",
         fontsize=12.6,
         fontweight="bold",

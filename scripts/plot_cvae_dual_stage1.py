@@ -1,4 +1,4 @@
-"""Plot the 4 core CVAE Latent vs Direct-Action Stage 1 (seed=0, 6 tasks) figures.
+"""Plot the 4 single-seed (seed=0, 6 tasks) CVAE Latent vs. Direct-Action figures.
 
 Writes to `--out-dir` (default: `docs/figures/`):
   1. `cvae_lat_vs_act_fixed_alpha.png`

@@ -1,8 +1,9 @@
-"""Plot multi-seed CVAE Latent vs Direct-Action Stage 2 figures (Mean & Min-Max).
+"""Plot multi-seed CVAE Latent vs. Direct-Action figures (Mean & Min-Max).
 
-Automatically discovers completed seeds across Stage 1 (`seed=0`) and Stage 2
-(`seed=0, 1, 2`) so partial campaigns label `n=2/3` cleanly and re-running after
-the final seed finishes upgrades every panel to `n=3` without code edits.
+Automatically discovers completed seeds across the single-seed (`seed=0`) and
+multi-seed replication directories (`seed=0, 1, 2`) so partial replications label
+`n=2/3` cleanly and re-running after the final seed finishes upgrades every panel
+to `n=3` without code edits.
 
 Writes to `--out-dir` (default: `docs/figures/`):
   1. `cvae_lat_vs_act_multiseed_sensitivity.png`
