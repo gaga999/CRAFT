@@ -33,7 +33,7 @@
   \noindent\makebox[\linewidth][c]{\includegraphics[width=\resultscale\linewidth]{#2}}\par}
 \newcommand{\envimage}[2]{%
   \begin{minipage}[t]{60mm}\centering
-    \includegraphics[width=36mm]{#1}\par\vspace{1mm}
+    \includegraphics[width=43mm]{#1}\par\vspace{1mm}
     {\fontsize{26bp}{30bp}\selectfont #2\par}
   \end{minipage}}
 \newcommand{\posteremphasis}{\fontsize{38bp}{48bp}\selectfont}
@@ -91,8 +91,7 @@ for Action Chunk Generation \\ in Contrastive Reinforcement Learning\par}
 \vspace{2mm}
 \input{sections/results}
 \input{sections/mechanism_analysis}
-% Each column stacks its own panels, so the two chart headings need not align.
-\pair{\overallpanel\par\vspace{8mm}\chunkpanel}{%
-  \renewcommand{\resultscale}{.90}%
-  \puzzlepanel\par\vspace{12mm}\sensitivitypanel}
+\pair{\overallpanel}{\puzzlepanel\par\vspace{10mm}\directionpanel}
+\vspace{8mm}
+\pair{\chunkpanel}{\sensitivitypanel}
 \end{document}
