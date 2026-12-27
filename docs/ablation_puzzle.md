@@ -96,7 +96,7 @@ can also choose the button, by comparing one mean chunk per button:
 | The actor, from the final goal | 73.2 | 33.6 | 35.2 |
 | The critic, among all 9 buttons | 23.6 | 35.6 | 31.6 |
 | The critic, among buttons on a shortest solution | 76.0 | 86.8 | 74.0 |
-| The solver, first button of a shortest solution | 76.4 | 81.6 | 73.6 |
+| The solver, first button of a shortest solution | 76.4 | 82.4 | 73.6 |
 | *Prior instead of actor, solver's button* | 0.0 | 0.0 | 0.0 |
 
 - Without candidates, the guide brings both action models level with latent.
@@ -176,14 +176,26 @@ the choice of button; they do not explain why the latent actor learns that choic
 
 ## Reproduction
 
-The scripts are not in the repository. They are in `runs/latent_reference/analysis`:
+[`scripts/ablate_puzzle.py`](../scripts/ablate_puzzle.py) runs every row from a saved
+snapshot. The checkpoints are not in the repository. Train them with seed 0 and the
+settings and steps in the first table.
 
-- `roll.py`: actor, best of 8. `prior_roll.py`: the same with the prior.
-- `behave.py`: guide and button events with best of 8.
-- `plan.py`: guide with the mean chunk. `prior_plan.py`: the same with the prior.
-- `proj_cand.py`: decoded candidates, and the actor's best of 64.
-- `stitch.py`: exchanged decoders.
-- `proj.py` and `behave_table.py`: decoder pass on the mean chunk and button
-  statistics.
+```bash
+export JAX_PLATFORMS=cpu MUJOCO_GL=glfw
+.venv/bin/python scripts/ablate_puzzle.py "$RUN/snapshot-200000.msgpack" --candidates 8
+```
 
-The `submit_*.py` files in the same folder hold the exact checkpoints and arguments.
+It prints the success rate and the button statistics over 50 episodes per task with
+evaluation seed 4242.
+
+| Row | Options |
+|---|---|
+| Actor, best of 8 / best of 64 / mean chunk | `--candidates 8` / `64` / `1` |
+| Prior | add `--policy prior` |
+| Decoded candidates, or mean chunk through encoder and decoder | add `--decode` |
+| The solver chooses the button | add `--guide solver` |
+| The critic chooses among all buttons | `--candidates 1 --guide critic` |
+| The critic chooses among correct buttons | `--candidates 1 --guide critic-solver` |
+| Latent actor, another model's decoder | `--candidates 1 --other OTHER.msgpack` |
+| The same after a linear map | add `--align` (needs the dataset) |
+| Any actor, then another model's encoder and decoder | `--candidates 1 --decode --other OTHER.msgpack` |
