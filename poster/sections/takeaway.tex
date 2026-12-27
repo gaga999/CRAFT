@@ -1,5 +1,19 @@
 % !TeX root = ../poster.tex
 \heading{Takeaway}
-{\posteremphasis\bfseries [Placeholder] State the main finding and its scope.\par}
-\vspace{7mm}
-Point to the figure that supports this claim.
+\begingroup
+\fontsize{34bp}{40bp}\selectfont
+\begin{list}{\textcolor{sectionblue}{\textbullet}}{%
+  \setlength{\leftmargin}{8mm}%
+  \setlength{\labelwidth}{5mm}%
+  \setlength{\labelsep}{3mm}%
+  \setlength{\topsep}{0pt}%
+  \setlength{\parsep}{0pt}%
+  \setlength{\itemsep}{4mm}%
+}
+\item \textcolor{sectionblue}{\textbf{Improved Performance}} --- Across 16 environments, Latent averaged 50.1\% success, tuned Direct 42.4\%, and CRL+AC 33.9\%.
+\item \textcolor{sectionblue}{\textbf{Longer Action Chunks}} --- Latent led Direct by 18.2 percentage points when generating 25 actions and executing five before replanning.
+\item \textcolor{sectionblue}{\textbf{Beyond Model Capacity}} --- Latent retained its advantage at matched capacity, suggesting that latent generation helps policy extraction.
+\item \textcolor{sectionblue}{\textbf{Adaptive Regularization}} --- Across three tasks, average success varied less with adaptive KL targets than with fixed α settings.
+\end{list}
+\vspace{4mm}
+\endgroup

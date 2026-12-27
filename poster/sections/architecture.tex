@@ -2,16 +2,9 @@
 \heading{Architecture}
 \noindent\makebox[\linewidth][c]{%
   \includegraphics[width=\linewidth,height=\architectureheight,keepaspectratio]{figures/Architecture.png}%
-}\par\vspace{3mm}
-\begin{list}{\textcolor{sectionblue}{\textbullet}}{%
-  \setlength{\leftmargin}{8mm}%
-  \setlength{\labelwidth}{5mm}%
-  \setlength{\labelsep}{3mm}%
-  \setlength{\topsep}{0pt}%
-  \setlength{\partopsep}{0pt}%
-  \setlength{\parsep}{0pt}%
-  \setlength{\itemsep}{2mm}%
 }
-\item The critic uses the posterior mean, and the decoder uses posterior samples for reconstruction and actor samples for guidance.
-\item Orange dashed arrows indicate parameter updates.
-\end{list}
+\par\vspace{5mm}
+{\fontsize{34bp}{41bp}\selectfont
+\noindent\textcolor{sectionblue}{\textbullet\enspace\textbf{Critic input}} — The posterior mean represents each action chunk during scoring. \par
+\vspace{2mm}
+\noindent\textcolor{sectionblue}{\textbullet\enspace\textbf{Decoder input}} — Posterior samples guide reconstruction. Actor samples generate new action chunks.\par}

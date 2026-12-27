@@ -1,7 +1,7 @@
 % !TeX program = xelatex
 \RequirePackage{fix-cm}
 \documentclass{article}
-\usepackage[paperwidth=841mm,paperheight=1189mm,hmargin=32mm,vmargin=38mm]{geometry}
+\usepackage[paperwidth=841mm,paperheight=1189mm,hmargin=32mm,top=38mm,bottom=18mm]{geometry}
 \usepackage{fontspec}
 \setmainfont{Arial}
 \usepackage{graphicx,xcolor}
@@ -17,10 +17,16 @@
 \newlength{\columnwidthposter}
 \setlength{\columnwidthposter}{\dimexpr(\textwidth-16mm)/2\relax}
 \newlength{\architectureheight}
-\setlength{\architectureheight}{326mm}
-\newlength{\comparisonheight}
-\setlength{\comparisonheight}{290mm}
-
+\setlength{\architectureheight}{259mm}
+\definecolor{resultblue}{HTML}{DFEBFA}
+\newcommand{\resultpanel}[2]{%
+  \par\nointerlineskip\noindent
+  \sbox{\headingtext}{\fontsize{38bp}{44bp}\selectfont\bfseries\color{ink}#2}%
+  \colorbox{resultblue}{\makebox[\linewidth][c]{%
+    \raisebox{\dimexpr(\dp\headingtext-\ht\headingtext)/2\relax}[10mm][10mm]{%
+      \usebox{\headingtext}}}}%
+  \par\vspace{7mm}\nointerlineskip
+  \noindent\makebox[\linewidth][c]{\includegraphics[width=.945\linewidth]{#1}}\par}
 \newcommand{\posteremphasis}{\fontsize{38bp}{48bp}\selectfont}
 \newsavebox{\headingtext}
 \newcommand{\heading}[1]{%
@@ -31,12 +37,6 @@
     \raisebox{\dimexpr(\dp\headingtext-\ht\headingtext)/2\relax}[14mm][14mm]{%
       \usebox{\headingtext}}}}%
   \par\vspace{12mm}}
-\newcommand{\slot}[2]{%
-  \par\noindent\colorbox{panel}{%
-    \begin{minipage}[c][#1][c]{\linewidth}
-      \centering\posteremphasis\bfseries\color{muted}#2\par
-    \end{minipage}}%
-  \par\vspace{9mm}}
 % The zero-width rule sets a minimum row height while allowing longer text.
 \newcommand{\pair}[3][0mm]{%
   \par\noindent\rule[-#1]{0pt}{#1}%

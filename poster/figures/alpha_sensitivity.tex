@@ -1,0 +1,68 @@
+% !TeX program = xelatex
+\RequirePackage{fix-cm}
+\documentclass{standalone}
+\usepackage{fontspec,pgfplots,pgfplotstable}
+\setmainfont{Arial}
+\pgfplotsset{compat=1.18}
+\definecolor{puzzle}{HTML}{087646}
+\definecolor{cube}{HTML}{2D4F89}
+
+% b7ec536, docs/cvae_alpha_sensitivity.md, three-seed sample/1 results at 300k.
+% Success (%) and one SD. The adaptive 1x targets are 0.25, 0.15 and 0.10
+% for Puzzle, Scene and Cube respectively. Slight x offsets separate error bars.
+\pgfplotstableread{
+index puzzle puzzleSD scene sceneSD cube cubeSD
+0     68.9   7.8      45.1  2.7     81.7 5.1
+1     16.9   2.2      42.9  1.8     76.8 4.9
+2      1.2   0.7      22.0  2.8     41.5 1.6
+}\fixedScores
+\pgfplotstableread{
+index puzzle puzzleSD scene sceneSD cube cubeSD
+0     89.7    3.3     44.7  2.3     71.6 3.2
+1     73.5   17.8     37.6  5.5     88.1 2.7
+2     59.6   24.8     28.7  0.8     69.3 2.9
+}\adaptiveScores
+
+\tikzset{
+    puzzle series/.style={puzzle,mark=*,mark size=6bp},
+    scene series/.style={red!78!black,mark=square*,mark size=5bp},
+    cube series/.style={cube,mark=triangle*,mark size=8bp}
+}
+\newcommand{\plotTasks}[1]{%
+    \addplot[puzzle series] table[x expr=\thisrow{index}-0.075,y=puzzle,y error=puzzleSD] {#1};
+    \addplot[scene series] table[x=index,y=scene,y error=sceneSD] {#1};
+    \addplot[cube series] table[x expr=\thisrow{index}+0.075,y=cube,y error=cubeSD] {#1};
+}
+\newcommand{\seriesKey}[1]{%
+    \tikz[baseline=-10bp]\draw[line width=3bp,#1 series] plot[mark indices={2}] coordinates {(0,0) (23bp,0) (46bp,0)};%
+}
+\begin{document}
+\begin{minipage}{380.5mm}
+\centering\fontsize{34bp}{41bp}\selectfont
+\begin{tikzpicture}
+\pgfplotsset{sweep axis/.style={
+    scale only axis, width=449bp, height=300bp, anchor=south west,
+    xmin=-0.28,xmax=2.28,ymin=0,ymax=100,clip mode=individual,
+    xtick={0,1,2},ytick={0,25,50,75,100},yticklabels={0,25,50,75,100},
+    tick style={draw=none},axis x line*=bottom,axis y line*=left,
+    axis line style={line width=1bp},ymajorgrids,grid style={black!18,line width=1bp},
+    title style={font=\bfseries,yshift=3bp},
+    every axis plot/.append style={line width=3.5bp,mark options={solid},
+        error bars/.cd,y dir=both,y explicit,
+        error bar style={line width=2bp},error mark options={rotate=90,mark size=8bp,line width=2bp},/pgfplots/.cd}
+}}
+\begin{axis}[sweep axis,at={(0,0)},title={\strut Fixed α},ylabel={Success (\%)},
+    xticklabels={0.3,1,3}]
+    \plotTasks{\fixedScores}
+\end{axis}
+\begin{axis}[sweep axis,at={(492bp,0)},title={\strut Adaptive KL target},
+    xticklabels={0.3×,1×,3×},yticklabels=\empty]
+    \plotTasks{\adaptiveScores}
+\end{axis}
+\end{tikzpicture}\par
+\vspace{6bp}
+\seriesKey{cube} Cube Single Noisy\hspace{28bp}
+\seriesKey{puzzle} Puzzle 4×4 Play\hspace{28bp}
+\seriesKey{scene} Scene Play\par
+\end{minipage}
+\end{document}

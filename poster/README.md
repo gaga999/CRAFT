@@ -1,10 +1,12 @@
 # RPL final project poster
 
-Build from this directory with TeX Live or MacTeX providing XeLaTeX, latexmk, geometry, fix-cm, fontspec, graphicx and xcolor. Arial must be installed locally. The system copy on macOS works with this template.
+Build from this directory with MacTeX or TeX Live, XeLaTeX, latexmk and Arial. The tables use booktabs, array and pifont. The charts use pgfplots 1.18 and pgfplotstable.
+
+Run the first command on a fresh checkout and after editing a table or chart. Run the second command to build the poster.
 
 ~~~sh
+latexmk -cd -xelatex -interaction=nonstopmode -halt-on-error tables/*.tex figures/*.tex
 latexmk -xelatex -interaction=nonstopmode -halt-on-error -synctex=1 poster.tex
-pdfinfo poster.pdf
 ~~~
 
 Expect one portrait page, 841 × 1189 mm (2383.94 × 3370.39 PDF points). The optional pdfinfo check uses Poppler. Review the PDF at full size and check poster.log for overfull boxes before printing at 100%. Run latexmk -xelatex -c poster.tex to remove intermediate files.
@@ -13,17 +15,9 @@ In VS Code open this folder with LaTeX Workshop. Select poster.tex, run **LaTeX 
 
 ## Editing
 
-- Edit the title, authors, affiliation, colors, type sizes, spacing and column layout in poster.tex. The title, section headings and body use 72, 54 and 36 PDF points respectively. The optional height on the first row reserves space for Introduction and Takeaway.
-- Divide the five files in sections/ among collaborators. Replace all bracketed prompts and figure slots. The rows grow with their contents. Reduce figure heights or shorten text if the PDF grows to a second page.
-- Store tightly cropped vector PDFs with embedded fonts in figures/. Replace a whole \slot line with the following, keeping the caption below. Use \architectureheight for the full-width diagram and \comparisonheight for either comparison.
-
-~~~tex
-\noindent\makebox[\linewidth][c]{%
-  \includegraphics[width=\linewidth,height=\architectureheight,keepaspectratio]{figures/architecture.pdf}%
-}\par\vspace{9mm}
-~~~
-
-- Collect verified entries in references.bib. The template does not print a bibliography yet.
+- Edit the header and page layout in poster.tex and the section text in sections/.
+- Edit the four standalone XeLaTeX sources in tables/ and figures/. Each includes its data. The -cd option places each PDF beside its source.
+- Keep figures/Architecture.png under version control. The poster and panel PDFs are generated locally.
 
 ## Shared branch
 

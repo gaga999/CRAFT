@@ -1,0 +1,39 @@
+% !TeX program = xelatex
+\RequirePackage{fix-cm}
+\documentclass{standalone}
+\usepackage{fontspec,booktabs,array}
+\setmainfont{Arial}
+% Paper Table 1 and 6dd5e87, docs/figures/cvae_action_comparison.csv
+% Compare Play and Noisy separately. Each mean covers eight environments.
+% Direct uses tuned KL targets. A dash denotes a missing fresh evaluation.
+\begin{document}
+\begin{minipage}{380.5mm}
+\fontsize{34bp}{42bp}\selectfont
+\setlength{\tabcolsep}{0pt}
+\setlength{\heavyrulewidth}{2bp}
+\setlength{\lightrulewidth}{1.2bp}
+\setlength{\cmidrulewidth}{1bp}
+\setlength{\aboverulesep}{4bp}
+\setlength{\belowrulesep}{4bp}
+\noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}l*{8}{wc{102bp}}@{}}
+\toprule
+Success (\%) & \multicolumn{2}{c}{\textbf{CRL}} & \multicolumn{2}{c}{\textbf{CRL+AC}} & \multicolumn{2}{c}{\textbf{Direct}} & \multicolumn{2}{c}{\textbf{Latent (ours)}} \\
+\cmidrule(lr{5bp}){2-3}\cmidrule(lr{5bp}){4-5}\cmidrule(lr{5bp}){6-7}\cmidrule(l){8-9}
+Environment & Play & Noisy & Play & Noisy & Play & Noisy & Play & Noisy \\
+\midrule
+Cube Single & 74.0 & 86.0 & 81.0 & 74.0 & \underline{94.0} & \underline{90.0} & \textbf{96.0} & \textbf{99.2} \\
+Cube Double & 29.0 & 10.0 & 25.0 & \textbf{25.0} & \underline{52.0} & 10.0 & \textbf{58.8} & \underline{24.8} \\
+Cube Triple & 12.0 & \underline{2.0} & 5.0 & \textbf{3.0} & \underline{14.0} & 1.2 & \textbf{27.6} & 1.6 \\
+\midrule[0.7bp]
+Puzzle 3×3 & 28.0 & 35.0 & 21.0 & 56.0 & \underline{41.6} & \underline{92.0} & \textbf{78.4} & \textbf{100.0} \\
+Puzzle 4×4 & 58.0 & 1.0 & 62.0 & 42.0 & \textbf{80.0} & \underline{71.2} & \underline{72.4} & \textbf{72.4} \\
+Puzzle 4×5 & 18.0 & 4.0 & \underline{19.0} & 16.0 & 16.4 & \underline{17.6} & \textbf{20.0} & \textbf{19.2} \\
+Puzzle 4×6 & 16.0 & 4.0 & 15.0 & \underline{15.0} & \underline{26.4} & 14.8 & \textbf{30.4} & \textbf{24.0} \\
+\midrule[0.7bp]
+Scene & 33.0 & 17.0 & \textbf{54.0} & \textbf{30.0} & 36.4 & \underline{20.8} & \underline{46.0} & \textbf{30.0} \\
+\midrule
+\textbf{Mean} & 33.5 & 19.9 & 35.3 & 32.6 & \underline{45.1} & \underline{39.7} & \textbf{53.7} & \textbf{46.4} \\
+\bottomrule
+\end{tabular*}
+\end{minipage}
+\end{document}
