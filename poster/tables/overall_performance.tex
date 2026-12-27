@@ -7,6 +7,8 @@
 % Compare Play and Noisy separately. Each mean covers eight environments.
 % Action: cvae_action_tuning.md, Selected action (fresh). Latent: manipulation_analysis.md, Ours (selection).
 % Puzzle 3x3 Play Latent uses the retrained Best of 8 actor (actor_experiment, docs/ablation_puzzle.md).
+% [2] is Three Steps at a Time in the reference list of figures/Architecture.png.
+\newcommand{\citemark}{{\fontsize{26bp}{26bp}\selectfont [2]}}
 \begin{document}
 \begin{minipage}{380.5mm}
 \fontsize{34bp}{38bp}\selectfont
@@ -18,7 +20,7 @@
 \setlength{\belowrulesep}{4bp}
 \noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}l*{8}{wc{102bp}}@{}}
 \toprule
-Success (\%) & \multicolumn{2}{c}{\textbf{CRL}} & \multicolumn{2}{c}{\textbf{CRL+AC}} & \multicolumn{2}{c}{\textbf{Action}} & \multicolumn{2}{c}{\textbf{Latent (ours)}} \\
+Success (\%) & \multicolumn{2}{c}{\textbf{CRL}\,\citemark} & \multicolumn{2}{c}{\textbf{CRL+AC}\,\citemark} & \multicolumn{2}{c}{\textbf{Action}} & \multicolumn{2}{c}{\textbf{Latent (ours)}} \\
 \cmidrule(lr{5bp}){2-3}\cmidrule(lr{5bp}){4-5}\cmidrule(lr{5bp}){6-7}\cmidrule(l){8-9}
 Environment & Play & Noisy & Play & Noisy & Play & Noisy & Play & Noisy \\
 \midrule

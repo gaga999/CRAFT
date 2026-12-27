@@ -19,7 +19,7 @@
 \newlength{\architectureheight}
 \setlength{\architectureheight}{274mm}
 \definecolor{resultblue}{HTML}{DFEBFA}
-% Shared scale keeps the text size equal across the four result panels.
+% Width of a table or chart relative to its column. The analysis column overrides it.
 \newcommand{\resultscale}{.80}
 % The optional argument goes between the panel title and the table or chart.
 \newcommand{\resultpanel}[3][]{%
@@ -85,15 +85,14 @@ for Action Chunk Generation \\ in Contrastive Reinforcement Learning\par}
     \textit{Authors are listed alphabetically by given name.}\par}
 }
 \vspace{6mm}
-
 \pair[140mm]{\input{sections/introduction}}{\input{sections/takeaway}}
 \vspace{9mm}
 \input{sections/architecture}
 \vspace{2mm}
 \input{sections/results}
-\input{sections/mechanical_analysis}
-% Lay out the tables as one row so the chart headings share a baseline.
-\pair{\overallpanel}{\puzzlepanel}
-\vspace{8mm}
-\pair{\chunkpanel}{\sensitivitypanel}
+\input{sections/mechanism_analysis}
+% Each column stacks its own panels, so the two chart headings need not align.
+\pair{\overallpanel\par\vspace{8mm}\chunkpanel}{%
+  \renewcommand{\resultscale}{.90}%
+  \puzzlepanel\par\vspace{12mm}\sensitivitypanel}
 \end{document}

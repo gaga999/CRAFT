@@ -8,12 +8,14 @@
 
 % main (8349678), docs/action_chunk_length_ablation.md, Comparison with latent generation.
 % Eight shared environments. H=5 Action: Fresh success (777).
-% H=5 Latent: manipulation_analysis.md (Ours). All other scores: selection (12345).
+% H=5 Latent: manipulation_analysis.md (Ours), except Puzzle 3x3 Play, which uses the
+% retrained Best of 8 actor (84.8, docs/ablation_puzzle.md) as in overall_performance.tex.
+% All other scores: selection (12345).
 % H=5 executes the full chunk in both panels.
 % H is generated length. h is the number of actions executed before replanning.
 \pgfplotstableread{
 index directFive latentFive directFull latentFull
-0     54.6       74.8       54.6       74.8
+0     54.6       73.25      54.6       73.25
 1     61.1       75.8       56.2       69.5
 2     48.4       61.4       15.7       31.4
 }\chunkScores
