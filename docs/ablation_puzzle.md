@@ -70,10 +70,27 @@ is always one of the candidates, as in the official setting.
 
 Pressing a button toggles it and its neighbors. At every decision, each five
 environment steps, a solver finds a shortest solution from the current board. The
-goal's button states are then replaced by the board after one press, and the policy
-executes its mean chunk for that goal. The arm part of the goal is unchanged.
+goal's button states are then replaced by the board after one press. The arm part of
+the goal is unchanged. The solver knows the answer, so this is a diagnostic, not a
+result.
 
-| Who chooses the next button | Latent | Action | Small action |
+With the official best of 8, the critic also scores the candidates for that goal:
+
+| Who chooses the next button, best of 8 | Latent | Action | Small action |
+|---|---:|---:|---:|
+| The actor, from the final goal | **84.8** | 40.4 | 44.4 |
+| The solver, first button of a shortest solution | **82.8** | 72.8 | 74.0 |
+
+- The guide closes most of the gap to latent, from 44 to 10 points for the action
+  model and from 40 to 9 for the small one. The action models mainly fail to choose
+  the right button.
+- About 10 points remain, so choosing buttons is not their only weakness.
+- The latent actor gains nothing from the guide, so it already chooses well.
+
+The mean chunk removes the critic's help and tests the actor alone. Here the critic
+can also choose the button, by comparing one mean chunk per button:
+
+| Who chooses the next button, mean chunk | Latent | Action | Small action |
 |---|---:|---:|---:|
 | The actor, from the final goal | 73.2 | 33.6 | 35.2 |
 | The critic, among all 9 buttons | 23.6 | 35.6 | 31.6 |
@@ -81,9 +98,7 @@ executes its mean chunk for that goal. The arm part of the goal is unchanged.
 | The solver, first button of a shortest solution | 76.4 | 81.6 | 73.6 |
 | *Prior instead of actor, solver's button* | 0.0 | 0.0 | 0.0 |
 
-- Told which button to press, both action models match the latent model. They can
-  press buttons but choose the wrong ones.
-- The latent actor gains little from the guide, so it already chooses well.
+- Without candidates, the guide brings both action models level with latent.
 - No critic picks the right button when it compares nine one-press chunks directly.
 - The priors do not follow the guide, so this skill is learned by the actor.
 
@@ -131,9 +146,15 @@ On play data it helps only when it cleans up sampled candidates, as shown
 
 A press is correct if it lies on a shortest solution of the board before it. The
 first press of each episode is not counted. A repeat presses the same button as the
-press before. Mean chunk, same episodes as above.
+press before. The policy sees the final goal.
 
-| Dataset | Model | Success | Correct presses | Repeats | Presses per episode |
+| Dataset | Model, best of 8 | Success | Correct presses | Repeats | Presses per episode |
+|---|---|---:|---:|---:|---:|
+| Play | Latent | 84.8 | 82.9% | 15.9% | 8.4 |
+| Play | Action | 40.4 | 68.4% | 19.9% | 10.6 |
+| Play | Small action | 44.4 | 70.8% | 21.5% | 8.6 |
+
+| Dataset | Model, mean chunk | Success | Correct presses | Repeats | Presses per episode |
 |---|---|---:|---:|---:|---:|
 | Play | Latent | 73.2 | 77.2% | 23.5% | 9.2 |
 | Play | Action | 33.6 | 62.5% | 34.0% | 12.0 |
@@ -141,22 +162,24 @@ press before. Mean chunk, same episodes as above.
 | Noisy | Action | 71.6 | 99.7% | 0.4% | 5.2 |
 | Noisy | Action, through encoder and decoder | 98.4 | 99.8% | 0.3% | 6.1 |
 
-- On play data the action models press more often than the latent model but choose
-  worse.
+- On play data the action models choose worse than the latent model in both settings.
+- With the mean chunk they also repeat presses more often. Best of 8 removes most of
+  that difference.
 - On noisy data the action model almost always chooses correctly and fails by
   pressing too slowly. The decoder pass makes it press in time.
 
 ## Limits
 
-One environment and one training seed per model. The tests locate the failure in the
-choice of button; they do not explain why the latent actor learns that choice.
+One environment and one training seed per model. The tests locate most of the failure in
+the choice of button; they do not explain why the latent actor learns that choice.
 
 ## Reproduction
 
 The scripts are not in the repository. They are in `runs/latent_reference/analysis`:
 
 - `roll.py`: actor, best of 8. `prior_roll.py`: the same with the prior.
-- `plan.py`: mean chunk and guide. `prior_plan.py`: the same with the prior.
+- `behave.py`: guide and button events with best of 8.
+- `plan.py`: guide with the mean chunk. `prior_plan.py`: the same with the prior.
 - `proj_cand.py`: decoded candidates, and the actor's best of 64.
 - `stitch.py`: exchanged decoders.
 - `proj.py` and `behave_table.py`: decoder pass on the mean chunk and button
