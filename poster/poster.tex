@@ -41,11 +41,11 @@
 \newcommand{\pair}[3][0mm]{%
   \par\noindent\rule[-#1]{0pt}{#1}%
   \begin{minipage}[t]{\columnwidthposter}
-    \raggedright\vspace{0pt}\input{sections/#2}
+    \raggedright\vspace{0pt}#2
   \end{minipage}%
   \hfill
   \begin{minipage}[t]{\columnwidthposter}
-    \raggedright\vspace{0pt}\input{sections/#3}
+    \raggedright\vspace{0pt}#3
   \end{minipage}%
   \par}
 
@@ -69,9 +69,14 @@ for Action Chunk Generation \\ in Contrastive Reinforcement Learning\par}
 }
 \vspace{6mm}
 
-\pair[140mm]{introduction}{takeaway}
-\vspace{15mm}
+\pair[140mm]{\input{sections/introduction}}{\input{sections/takeaway}}
+\vspace{9mm}
 \input{sections/architecture}
-\vspace{7mm}
-\pair{results}{mechanical_analysis}
+\vspace{2mm}
+\input{sections/results}
+\input{sections/mechanical_analysis}
+% Lay out the tables as one row so the chart headings share a baseline.
+\pair{\overallpanel}{\puzzlepanel}
+\vspace{13mm}
+\pair{\chunkpanel}{\sensitivitypanel}
 \end{document}

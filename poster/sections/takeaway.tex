@@ -10,10 +10,12 @@
   \setlength{\parsep}{0pt}%
   \setlength{\itemsep}{4mm}%
 }
-\item \textcolor{sectionblue}{\textbf{Improved Performance}} --- Across 16 environments, Latent averaged 50.1\% success, tuned Direct 42.4\%, and CRL+AC 33.9\%.
-\item \textcolor{sectionblue}{\textbf{Longer Action Chunks}} --- Latent led Direct by 18.2 percentage points when generating 25 actions and executing five before replanning.
-\item \textcolor{sectionblue}{\textbf{Beyond Model Capacity}} --- Latent retained its advantage at matched capacity, suggesting that latent generation helps policy extraction.
-\item \textcolor{sectionblue}{\textbf{Adaptive Regularization}} --- Across three tasks, average success varied less with adaptive KL targets than with fixed α settings.
+\item \textcolor{sectionblue}{\textbf{Overall Success}} --- Latent ranked first in 15 of 16 environments.\\
+Including the Puzzle 3×3 Play rerun, it averaged 54.0\% success,\\
+compared with 42.4\% for Action and 33.9\% for CRL+AC.
+\item \textcolor{sectionblue}{\textbf{Replanning}} --- With 25-step chunks, Latent’s success rose from 31.4\% to 61.4\% when it replanned every five steps.
+\item \textcolor{sectionblue}{\textbf{Button Selection}} --- On Puzzle 3×3 Play, 77.2\% of Latent’s presses followed a shortest solution, compared with 62.5\% for Action.
+\item \textcolor{sectionblue}{\textbf{Adaptive KL}} --- Across three tasks, mean success varied less with adaptive KL targets (52.5–68.7\%) than with fixed α (21.6–65.2\%).
 \end{list}
 \vspace{4mm}
 \endgroup

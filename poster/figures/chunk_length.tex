@@ -6,13 +6,16 @@
 \pgfplotsset{compat=1.18}
 \definecolor{latent}{HTML}{2D4F89}
 
-% c27c808, docs/action_chunk_length_ablation.md, Comparison with latent generation.
-% Mean selection success (%) over the same eight environments at both H values.
+% main (8349678), docs/action_chunk_length_ablation.md, Comparison with latent generation.
+% Eight shared environments. H=5 Action: Fresh success (777).
+% H=5 Latent: manipulation_analysis.md (Ours). All other scores: selection (12345).
+% H=5 executes the full chunk in both panels.
 % H is generated length. h is the number of actions executed before replanning.
 \pgfplotstableread{
 index directFive latentFive directFull latentFull
-0     56.3       75.8       50.2       69.5
-1     43.2       61.4       14.4       31.4
+0     54.6       74.8       54.6       74.8
+1     61.1       75.8       56.2       69.5
+2     48.4       61.4       15.7       31.4
 }\chunkScores
 
 \begin{document}
@@ -21,8 +24,8 @@ index directFive latentFive directFull latentFull
 \begin{tikzpicture}
 \pgfplotsset{chunk axis/.style={
     scale only axis, width=449bp, height=275bp, anchor=south west,
-    ybar=8bp, bar width=80bp, ymin=0, ymax=100, xmin=-0.5, xmax=1.5,
-    xtick={0,1}, xticklabels={H = 10,H = 25},
+    ybar=8bp, bar width=54bp, ymin=0, ymax=100, xmin=-0.5, xmax=2.5,
+    xtick={0,1,2}, xticklabels={H = 5,H = 10,H = 25},
     ytick={0,25,50,75,100}, yticklabels={0,25,50,75,100},
     tick style={draw=none}, tick label style={font=\normalfont},
     axis x line*=bottom, axis y line*=left, axis line style={line width=1bp},
@@ -42,7 +45,7 @@ index directFive latentFive directFull latentFull
 \end{tikzpicture}\par
 \vspace{6bp}
 \tikz\draw[fill=black!27,draw=black!70,line width=1bp] (0,0) rectangle (34bp,23bp);
-\ Direct\hspace{38bp}
+\ Action\hspace{26bp}
 \tikz\fill[latent] (0,0) rectangle (34bp,23bp);
 \ Latent (ours)\par
 \end{minipage}

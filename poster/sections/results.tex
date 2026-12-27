@@ -1,5 +1,6 @@
 % !TeX root = ../poster.tex
-\heading{Result}
-\resultpanel{tables/overall_performance.pdf}{Success rates across 16 environments}
-\vspace{13mm}
-\resultpanel{figures/chunk_length.pdf}{Chunk length (H) and steps executed (h)}
+\newcommand{\overallpanel}{%
+  \heading{Result}
+  \resultpanel{tables/overall_performance.pdf}{Success rates across 16 environments}}
+\newcommand{\chunkpanel}{%
+  \resultpanel{figures/chunk_length.pdf}{Chunk length (H) and steps executed (h)}}

@@ -5,6 +5,6 @@
 }
 \par\vspace{5mm}
 {\fontsize{34bp}{41bp}\selectfont
-\noindent\textcolor{sectionblue}{\textbullet\enspace\textbf{Critic input}} — The posterior mean represents each action chunk during scoring. \par
+\noindent\textcolor{sectionblue}{\textbullet\enspace\textbf{Contrastive learning}} — Using each chunk’s posterior mean, the critic learns to score its paired future goal higher than other goals in the batch.\par
 \vspace{2mm}
-\noindent\textcolor{sectionblue}{\textbullet\enspace\textbf{Decoder input}} — Posterior samples guide reconstruction. Actor samples generate new action chunks.\par}
+\noindent\textcolor{sectionblue}{\textbullet\enspace\textbf{Action generation}} — The shared decoder reconstructs chunks from posterior samples and generates new ones from actor samples.\par}
