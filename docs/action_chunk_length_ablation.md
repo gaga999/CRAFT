@@ -9,13 +9,17 @@ actions, executes the first h, then replans.
 - Cube Single and Puzzle 3×3 Play match (within one standard error) or beat the
   published H = 5 score at H = 10, and at H = 25 with h = 5. H = 50 on Cube
   Single falls short.
-- Scene Play and Cube Double Noisy at H = 10 also score at or above H = 5. On Scene
-  Play the new training options, not the longer chunk, explain the gain (see
+- Scene Play beats the published H = 5 score at H = 10, and at H = 25 with h = 5 or 10.
+  Cube Double Play and Cube Double Noisy score at or above it at H = 10 only, with
+  h = 5 for the former. The H = 5 runs lacked the new training options (see
   [Limitations](#limitations)).
-- Cube Double Play, Scene Noisy, Puzzle 3×3 Noisy and Puzzle 4×4 lose success as
-  H grows, and stay below H = 5 at both lengths.
-- At H = 10 and h = 5, direct action trails latent generation on nine of ten
-  tasks, by under one point on Cube Single Noisy. Puzzle 4×4 Noisy is the exception.
+- Scene Noisy, Puzzle 3×3 Noisy and Puzzle 4×4 lose success as H grows. All score
+  below H = 5, though Scene Noisy and Puzzle 4×4 Noisy at H = 10 are within two standard errors.
+- Narrowing the actor's reference distribution (`kl_reference_std=0.5`) gave the largest
+  late gain, on Scene Play and Cube Double Play. It was not tried on the other tasks.
+- At H = 10 and h = 5, direct action trails latent generation on eight of ten
+  tasks, by under one point on Cube Single Noisy. Cube Double Play and Puzzle 4×4
+  Noisy are the exceptions.
 - Executing a whole chunk of 25 or 50 actions always costs success.
 
 ## Protocol
@@ -34,11 +38,19 @@ policy mean for Cube Single and Cube Double Noisy, one policy sample for Cube
 Double Play, Scene and Puzzle 3×3 Noisy, and the mean with the critic choosing
 among 8 candidates for Puzzle 3×3 Play and Puzzle 4×4.
 
-**Two exceptions.** Cube Double Play and Scene Play at H = 10 were first locked
-on other checkpoints and scored on seed 777. Later runs with a larger `kl_weight` then
-won on seed 12345 and replaced them. The first locks scored 29.2 / 21.6 and
-47.2 / 36.4 (h = 5 / 10). The decision to train further did follow the first
-Fresh results, so these two rows are not strictly single-use.
+**Four exceptions.** Scene Play and Cube Double Play were locked more than once.
+Later runs won on seed 12345 and replaced the earlier locks, whose seed-777 scores were:
+
+| Task | H | Superseded locks, h = 5 / 10 / 25 |
+|---|---:|---|
+| Scene Play | 10 | 47.2 / 36.4, then 52.0 / 50.0 |
+| | 25 | 38.4 / 18.0 / 0.0 |
+| Cube Double Play | 10 | 29.2 / 21.6, then 33.6 / 19.6 |
+| | 25 | 16.0 / 11.6 / 6.8 |
+
+The decision to train further followed those Fresh results and the diagnostic
+below, so these four rows are not strictly single-use. They also had more tuning
+than the other tasks.
 
 ## Fresh success
 
@@ -54,12 +66,12 @@ which used the same seed-777 protocol.
 | Cube Single Noisy | 90.0 | 10 | 98.0 | 88.8 | | | 125k |
 | | | 25 | 93.6 | 76.0 | 24.4 | | 75k |
 | | | 50 | 86.4 | 67.6 | 23.6 | 14.4 | 75k |
-| Cube Double Play | 52.0 | 10 | 33.6 | 19.6 | | | 300k |
-| | | 25 | 16.0 | 11.6 | 6.8 | | 150k |
+| Cube Double Play | 52.0 | 10 | 58.0 | 39.2 | | | 300k |
+| | | 25 | 22.8 | 16.0 | 14.4 | | 200k |
 | Cube Double Noisy | 10.0 | 10 | 11.2 | 14.4 | | | 250k |
 | | | 25 | 3.6 | 4.0 | 2.8 | | 150k |
-| Scene Play | 36.4 | 10 | 52.0 | 50.0 | | | 150k |
-| | | 25 | 38.4 | 18.0 | 0.0 | | 100k |
+| Scene Play | 36.4 | 10 | 72.4 | 71.6 | | | 150k |
+| | | 25 | 71.6 | 51.2 | 7.2 | | 150k |
 | Scene Noisy | 20.8 | 10 | 18.8 | 15.2 | | | 100k |
 | | | 25 | 13.2 | 9.2 | 6.0 | | 50k |
 | Puzzle 3×3 Play | 41.6 | 10 | 69.6 | 65.6 | | | 200k |
@@ -81,7 +93,7 @@ Each run starts from the task's file in
 `policy_ema=0.999` and `kl_reference=prior_ema`. β is `kl_weight`, γ is
 `data.discount`. *Goal noise* sets `critic_goal_noise`, `policy_goal_noise` and
 `goal_noise_spread` to 1. *Consistency* sets `goal_consistency=1` and
-`goal_neighbor_steps=40`. See
+`goal_neighbor_steps=40`. *Narrow reference* sets `kl_reference_std=0.5`. See
 [the options](method.md#options-for-long-action-chunks).
 
 | Task | H | `target_kl` | Other changes | Weights |
@@ -91,12 +103,10 @@ Each run starts from the task's file in
 | | 50 | 0.15 | actor and prior learning rate 1e-4 | EMA |
 | Cube Single Noisy | 10 | 0.10 | prior learning rate 1e-4, current prior as reference | raw |
 | | 25, 50 | 0.04 | prior learning rate 1e-4 | EMA |
-| Cube Double Play | 10 | 0.30 | goal noise, β 0.3 (from 0.1) | EMA |
-| | 25 | 0.20 | goal noise | EMA |
+| Cube Double Play | 10, 25 | 0.80 | narrow reference, goal noise, β 0.3 (from 0.1) | EMA |
 | Cube Double Noisy | 10 | 0.40 | consistency, `actor_near_fraction=0.5` | EMA |
 | | 25 | 0.20 | consistency, `actor_near_fraction=0.5` | EMA |
-| Scene Play | 10 | 0.30 | goal noise, β 0.3 (from 0.01), γ 0.97 (from 0.95) | EMA |
-| | 25 | 0.30 | goal noise | EMA |
+| Scene Play | 10, 25 | 0.80 | narrow reference, goal noise, β 0.3 (from 0.01), γ 0.97 (from 0.95) | EMA |
 | Scene Noisy | 10 | 0.25 | goal noise, consistency | raw |
 | | 25 | 0.20 | goal noise, consistency | EMA |
 | Puzzle 3×3 Play | 10 | 0.25 | current prior as reference | EMA |
@@ -122,12 +132,12 @@ Double Play (57.6 / 57.2). Entries read h = 5 / 10 / 25 / 50.
 | | 50 | 98.0 / 74.8 / 4.0 / 1.2 | 81.2 / 80.0 / 28.4 / 41.6 |
 | Cube Single Noisy | 10 | 100.0 / 99.2 | 99.2 / 90.8 |
 | | 25 | 100.0 / 98.0 / 37.2 | 95.2 / 77.6 / 25.2 |
-| Cube Double Play | 10 | 54.8 / 50.4 | 34.4 / 22.8 |
-| | 25 | 43.6 / 57.6 / 21.6 | 12.8 / 17.6 / 6.4 |
+| Cube Double Play | 10 | 54.8 / 50.4 | 58.8 / 43.2 |
+| | 25 | 43.6 / 57.6 / 21.6 | 22.0 / 22.0 / 12.4 |
 | Cube Double Noisy | 10 | 37.6 / 31.2 | 10.4 / 15.2 |
 | | 25 | 31.6 / 27.2 / 10.8 | 6.8 / 3.6 / 0.8 |
-| Scene Play | 10 | 71.6 / 70.0 | 53.6 / 45.2 |
-| | 25 | 66.0 / 59.6 / 15.2 | 38.8 / 22.4 / 1.2 |
+| Scene Play | 10 | 71.6 / 70.0 | 67.2 / 72.8 |
+| | 25 | 66.0 / 59.6 / 15.2 | 71.2 / 52.4 / 6.0 |
 | Scene Noisy | 10 | 55.2 / 54.4 | 19.2 / 16.0 |
 | | 25 | 37.2 / 43.2 / 25.6 | 14.4 / 9.6 / 6.8 |
 | Puzzle 3×3 Play | 10 | 90.4 / 85.6 | 76.8 / 72.8 |
@@ -139,10 +149,11 @@ Double Play (57.6 / 57.2). Entries read h = 5 / 10 / 25 / 50.
 | Puzzle 4×4 Noisy | 10 | 37.2 / 17.6 | 62.8 / 37.6 |
 | | 25 | not run | 55.2 / 22.8 / 5.2 |
 
-At H = 10 the ten-task mean at h = 5 is 72.0 for latent and 55.4 for action.
+At H = 10 the ten-task mean at h = 5 is 72.0 for latent and 59.2 for action.
 Settings are not matched between the columns:
 
-- Search budgets, training lengths and weight averaging differ.
+- Search budgets, training lengths and weight averaging differ. The narrow reference
+  was used only by the action runs on Scene Play and Cube Double Play.
 - The latent runs used goal noise 0.5 on Puzzle 3×3 Play; the action runs used
   none. The action runs used goal noise on Cube Double Play; the latent runs did not.
 - Evaluation modes differ on Cube Double Noisy (latent one sample, action mean)
@@ -151,25 +162,30 @@ Settings are not matched between the columns:
 ## Diagnostic: policy mean instead of a sample
 
 Each generated action has independent Gaussian noise, so a long sampled chunk is
-jittery. This table evaluates the locked sample-mode checkpoints with the policy
-mean on seed 777. It is **not** part of the results: checkpoints were not
+jittery. This table evaluates the locked sample-mode checkpoints, and the locks they
+superseded, with the policy mean on seed 777. It is **not** part of the results: checkpoints were not
 selected for it and the evaluation mode was not changed. Entries read h = 5 / 10 / 25.
 
 | Task | H | Sample | Mean |
 |---|---:|---:|---:|
-| Cube Double Play | 10 | 33.6 / 19.6 | 53.2 / 37.2 |
-| | 25 | 16.0 / 11.6 / 6.8 | 31.2 / 26.0 / 14.8 |
-| Scene Play | 10 | 52.0 / 50.0 | 80.4 / 74.0 |
-| | 25 | 38.4 / 18.0 / 0.0 | 58.8 / 47.2 / 1.2 |
+| Cube Double Play | 10, superseded | 33.6 / 19.6 | 53.2 / 37.2 |
+| | 10 | 58.0 / 39.2 | 53.6 / 39.2 |
+| | 25, superseded | 16.0 / 11.6 / 6.8 | 31.2 / 26.0 / 14.8 |
+| | 25 | 22.8 / 16.0 / 14.4 | 20.8 / 23.2 / 18.4 |
+| Scene Play | 10, superseded | 52.0 / 50.0 | 80.4 / 74.0 |
+| | 10 | 72.4 / 71.6 | 72.0 / 78.0 |
+| | 25, superseded | 38.4 / 18.0 / 0.0 | 58.8 / 47.2 / 1.2 |
+| | 25 | 71.6 / 51.2 / 7.2 | 73.6 / 54.8 / 11.2 |
 | Scene Noisy | 10 | 18.8 / 15.2 | 27.6 / 23.6 |
 | | 25 | 13.2 / 9.2 / 6.0 | 19.2 / 18.0 / 16.8 |
 | Puzzle 3×3 Noisy | 10 | 60.4 / 41.2 | 68.0 / 24.4 |
 | | 25 | 24.0 / 21.2 / 0.8 | 1.2 / 6.8 / 0.0 |
 
-Sampling costs up to 32 points on Cube Double Play and Scene Play, and
-more at H = 10 than in the retrained H = 5 runs (about 10 points). Part of the loss at long H there thus comes from
-the sampling mode. The mean fails on Puzzle 3×3 Noisy at H = 25, so it is not a
-universal replacement. A new study could choose the mode per task on tuning seeds.
+Sampling cost the superseded locks up to 32 points. This motivated the narrow
+reference, which lets the actor reduce its own noise in training and leaves the
+evaluation mode unchanged. It nearly closed the gap. At H = 10 the mean itself did not
+clearly improve, so the gain there is mostly lower sampling noise. The mean fails on
+Puzzle 3×3 Noisy at H = 25, so it is not a universal replacement.
 
 ## What tuning showed
 
@@ -177,6 +193,10 @@ universal replacement. A new study could choose the mode per task on tuning seed
   exploit the critic. When KL stays above too small a target, alpha grows without
   bound and success collapses. On Cube Double Play H = 10 a tighter target fell
   from about 12 to 0–1 by 200k. Cube Single Noisy H = 25 and 50 (0.04) diverged after 75–100k.
+- **A narrow reference (`kl_reference_std` 0.5, `target_kl` 0.8)** raised selection from 49.4
+  to 70.0 on Scene Play H = 10 and from 28.6 to 51.0 on Cube Double Play H = 10 (mean of
+  h = 5 and 10). `target_kl` changed with it. At H = 25 selection rose from 30.6 to 61.8 and
+  from 15.2 to 22.0, but β (and γ on Scene Play) changed too, so that gain is not isolated.
 - **An averaged prior as KL reference** delays that failure but does not prevent it.
 - **β 0.3 with γ 0.97** raised the best tuning score at h = 5 from about 20 to 60 on
   Puzzle 3×3 Noisy H = 10 and from 36 to 63 on Puzzle 4×4 Noisy H = 10. It gave no overall gain on
@@ -194,6 +214,8 @@ Attempts that did not lead to a locked result (tuning seed only):
 | Scene Noisy, 25 | `target_kl` 0.2 or 0.4 | Declining; stopped near 160k of 300k |
 | Scene Noisy and Cube Double Noisy, 10 | Prior learning rate 1e-4 | No gain |
 | Scene Play, 25 | `target_kl` 0.45 | At most 29 / 21 |
+| Scene Play and Cube Double Play, 10 and 25 | Narrow reference with `target_kl` 1.4 | Lower mean of h = 5 and 10 than 0.8 in all four cases |
+| Puzzle 4×4 Play, 10 and 25 | Extension to 350k | No clear gain |
 | Cube Double Play, 10 | β 0.3 with γ 0.97 | At most 32 / 18, no better than γ 0.95 |
 
 ## Limitations
@@ -204,10 +226,11 @@ Attempts that did not lead to a locked result (tuning seed only):
 - **Selection favours short execution.** The score uses h = 5 and 10, so h = 25
   and 50 are reported for a checkpoint not chosen for them.
 - **H = 5 lacks the new options.** Retraining H = 5 with weight averaging and similar
-  options gave 48.4 on Cube Double Play, 15.2 on Cube Double Noisy, 58.8 on Scene Play
-  and 29.2 on Scene Noisy. With matched options, H = 10 is therefore not better than
-  H = 5 on these tasks. The other tasks were not retrained, so the Puzzle 3×3 Play
-  gain may also come from weight averaging.
+  options, but without the narrow reference, gave 48.4 on Cube Double Play, 15.2 on Cube
+  Double Noisy, 58.8 on Scene Play and 29.2 on Scene Noisy. H = 5 with the narrow reference
+  was not run, so the higher H = 10 scores do not show that longer chunks are better.
+  The other tasks were not retrained, so the Puzzle 3×3 Play gain may also come
+  from weight averaging.
 - H = 25 on the harder tasks had one or two settings each. Those scores are the
   best found, not a limit of the method.
 
@@ -216,7 +239,7 @@ Attempts that did not lead to a locked result (tuning seed only):
 Write one line per run in a jobs file, for example Scene Play H = 10:
 
 ```text
-d configs/cvae_action_tuned/scene_play.yaml agent.chunk_length=10 agent.mixed_precision=true agent.decoder_batch_size=512 evaluation.execution_length=5 agent.policy_ema=0.999 agent.kl_reference=prior_ema agent.critic_goal_noise=1.0 agent.policy_goal_noise=1.0 agent.goal_noise_spread=1.0 agent.kl_weight=0.3 agent.target_kl=0.3 data.discount=0.97
+a configs/cvae_action_tuned/scene_play.yaml agent.chunk_length=10 agent.mixed_precision=true agent.decoder_batch_size=512 evaluation.execution_length=5 agent.policy_ema=0.999 agent.kl_reference=prior_ema agent.critic_goal_noise=1.0 agent.policy_goal_noise=1.0 agent.goal_noise_spread=1.0 agent.kl_reference_std=0.5 agent.kl_weight=0.3 agent.target_kl=0.8 data.discount=0.97
 ```
 
 ```bash
