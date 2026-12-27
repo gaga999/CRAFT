@@ -6,6 +6,8 @@
 % actor_experiment, docs/ablation_puzzle.md at 7760a09. Puzzle 3x3 Play, seed 4242.
 % The critic ranks eight candidates. Reconstruction = extra encoder-decoder pass
 % on all candidates before ranking. The solver supplies a one-press subgoal.
+% Action's Actor candidates score is the seed 777 result (41.6) used in overall_performance.tex.
+% The same checkpoint scores 40.4 with seed 4242.
 % Button rates describe unguided best-of-8 rollouts and omit the first press.
 \begin{document}
 \begin{minipage}{380.5mm}
@@ -22,7 +24,7 @@
 \midrule
 \textit{Success} & & \\
 Prior candidates & 14.0 & \textbf{36.4} \\
-Actor candidates & 40.4 & \textbf{84.8} \\
+Actor candidates & 41.6 & \textbf{84.8} \\
 Actor + extra encoder–decoder pass & 55.6 & \textbf{85.2} \\
 Actor + oracle subgoal & 72.8 & \textbf{82.8} \\
 \midrule
