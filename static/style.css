@@ -15,11 +15,11 @@ header { text-align:center; padding-top:56px; }
 .authors span { white-space:nowrap; }
 .affil, .note, figcaption { color:var(--muted); font-size:.88rem; line-height:1.5; }
 .affil { margin:0 auto; max-width:none; }
-.links { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin:22px 0 32px; }
-.links a, .links span { padding:7px 18px; border-radius:6px; font-size:.95rem; text-decoration:none; }
-.links a { background:var(--navy); color:#fff; }
-.links a:hover { background:#1f3b6b; }
-.links span { border:1px dashed #a9b5c6; color:var(--muted); }
+.resources { display:flex; flex-wrap:wrap; justify-content:center; gap:10px; margin:22px 0 12px; }
+.resources a, .resources span { padding:7px 18px; border-radius:6px; font-size:.95rem; text-decoration:none; }
+.resources a { background:var(--navy); color:#fff; }
+.resources a:hover { background:#1f3b6b; }
+.resources span { border:1px dashed #a9b5c6; color:var(--muted); }
 a:focus-visible, summary:focus-visible, .toggle:focus-visible, .scroll:focus-visible { outline:3px solid #8fb1ea; outline-offset:2px; }
 .toggle { position:absolute; right:8px; bottom:8px; width:34px; height:34px; border:0; border-radius:50%; background:rgba(23,35,51,.72); color:#fff; font-size:.72rem; cursor:pointer; }
 .toggle:hover { background:var(--navy); }
@@ -94,7 +94,7 @@ footer.affil { padding-block:36px 48px; max-width:1040px; margin:0 auto; }
 @media (max-width:820px) { .clips { grid-template-columns:1fr 1fr; } .split, .split.wide, .panels, .reasons, ol.steps { grid-template-columns:minmax(0,1fr); gap:22px; } }
 @media (max-width:560px) { body { font-size:16px; } header { padding-top:34px; } main, header, footer { padding-inline:16px; } .stats { grid-template-columns:1fr; } .picker b { width:100%; } .stats div { padding:12px 4px; } .stats div + div { border-left:0; border-top:1px solid var(--line); } }
 #full .method { display:block; margin:0; white-space:nowrap; }
-.resources { margin-top:12px; color:var(--muted); font-size:.9rem; }
+.links { display:flex; flex-wrap:wrap; justify-content:center; gap:6px 16px; margin-bottom:32px; font-size:.9rem; }
 .featured { text-align:left; margin-bottom:26px; }
 .featured h2 { text-align:center; font-size:1.3rem; }
 .featured .duel-head > strong:first-child { color:var(--orange); }
