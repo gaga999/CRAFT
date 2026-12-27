@@ -2,8 +2,7 @@
 
 This ablation asks whether the [direct-action CVAE](method.md#direct-action-cvae)
 (`agent.actor_output: action`) can generate chunks of H = 10, 25 or 50 actions.
-It covers the ten tasks of the latent ablation on the `chunk_length_ablation`
-branch. H = 50 ran only on the two Cube Single tasks. A policy generates H
+It covers the ten tasks of the [latent ablation](chunk_length_ablation.md). H = 50 ran only on the two Cube Single tasks. A policy generates H
 actions, executes the first h, then replans.
 
 - Cube Single and Puzzle 3×3 Play match (within one standard error) or beat the
@@ -270,5 +269,4 @@ averaged (`ema`) or current (`raw`) weights; the saved run config keeps it.
 Expect similar, not identical, scores. The published runs were trained with
 `scripts/sweep.py` and scored with `scripts/evaluate_snapshots.py`. These apply the
 same update and episode seeds, but batch runs and environments, so rounding and the
-policy's sampling noise differ. The locked checkpoints and scores are in
-`runs/final_act_hz` (untracked).
+policy's sampling noise differ.

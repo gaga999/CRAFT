@@ -3,7 +3,7 @@
 The [direct-action CVAE](method.md#direct-action-cvae) was tuned on 18 OGBench
 environments, mainly through the per-dimension KL target. Without the two Cube
 Quadruple environments, where every variant scores 0%, tuning raised mean fresh
-success from 31.4% to 42.4%, against 54.8% for latent. Only Puzzle 4×4 Play
+success from 31.4% to 42.4%, against 54.0% for latent. Only Puzzle 4×4 Play
 exceeded its latent score.
 Shrinking the untuned actor and prior to the latent variant's size did not raise
 the mean (28.3%).
@@ -24,14 +24,17 @@ used, so the reported score is not inflated by picking the best of several.
 Untuned action, the baseline, keeps the initial KL target. Tuned action is the
 best setting and checkpoint found in selection, which can be the baseline itself.
 Untuned small action also keeps the initial KL target but gives the actor and
-prior the [latent config&#39;s](../configs/experiment) width and depth. The other two
+prior the [latent config's](../configs/experiment) width and depth. The other two
 action columns use a larger network that matches the parameter count of the latent
 actor plus decoder. All three use the checkpoint that scored best in selection.
 
 Values are percentages with one standard error over 250 episodes for action
 policies. Gain and gap are percentage points relative to untuned action and latent,
-respectively. Latent is the [current result](manipulation_analysis.md),
-also over 250 episodes but with evaluation seed 12345, which selected it. Target KL
+respectively. Latent is the [selected result](manipulation_analysis.md),
+also over 250 episodes but with evaluation seed 12345, which selected it. Puzzle 3×3
+Play is the exception: 84.8% is an earlier latent model that shares its training
+options with the action models, evaluated with seed 4242
+([details](puzzle_3x3_play_ablation.md)). The retuned latent model reaches 97.2%. Target KL
 shows the initial and tuned values when they differ. Target KL and step describe
 tuned action, and each environment links to its config.
 
@@ -45,7 +48,7 @@ tuned action, and each environment links to its config.
 | [Cube Triple Noisy](../configs/cvae_action_tuned/cube_triple_noisy.yaml)       |            3.2 |    1.6 ± 0.79 |          4.8 ± 1.35 |    1.2 ± 0.69 |           −0.4 |            −2.0 | 0.05 → 0.40 |  50k |
 | [Cube Quadruple Play](../configs/cvae_action_tuned/cube_quadruple_play.yaml)   |            0.0 |    0.0 ± 0.00 |          0.0 ± 0.00 |    0.0 ± 0.00 |             0.0 |              0.0 |         0.15 |  50k |
 | [Cube Quadruple Noisy](../configs/cvae_action_tuned/cube_quadruple_noisy.yaml) |            0.0 |    0.0 ± 0.00 |          0.0 ± 0.00 |    0.0 ± 0.00 |             0.0 |              0.0 |         0.10 |  50k |
-| [Puzzle 3×3 Play](../configs/cvae_action_tuned/puzzle_3x3_play.yaml)          |           84.8 |   41.6 ± 3.12 |         39.6 ± 3.09 |   41.6 ± 3.12 |             0.0 |           −55.6 |         0.25 | 200k |
+| [Puzzle 3×3 Play](../configs/cvae_action_tuned/puzzle_3x3_play.yaml)          |           84.8 |   41.6 ± 3.12 |         39.6 ± 3.09 |   41.6 ± 3.12 |             0.0 |           −43.2 |         0.25 | 200k |
 | [Puzzle 3×3 Noisy](../configs/cvae_action_tuned/puzzle_3x3_noisy.yaml)        |          100.0 |   39.2 ± 3.09 |         58.8 ± 3.11 |   92.0 ± 1.72 |           +52.8 |            −8.0 | 0.50 → 1.00 | 850k |
 | [Puzzle 4×4 Play](../configs/cvae_action_tuned/puzzle_4x4_play.yaml)          |           76.8 |   69.6 ± 2.91 |         21.6 ± 2.60 |   80.0 ± 2.53 |           +10.4 |             +3.2 | 0.25 → 0.50 | 300k |
 | [Puzzle 4×4 Noisy](../configs/cvae_action_tuned/puzzle_4x4_noisy.yaml)        |           73.6 |   58.0 ± 3.12 |         54.8 ± 3.15 |   71.2 ± 2.86 |           +13.2 |            −2.4 | 0.25 → 0.50 | 150k |
@@ -55,7 +58,7 @@ tuned action, and each environment links to its config.
 | [Puzzle 4×6 Noisy](../configs/cvae_action_tuned/puzzle_4x6_noisy.yaml)        |           27.2 |    8.8 ± 1.79 |          7.2 ± 1.63 |   14.8 ± 2.25 |            +6.0 |           −12.4 | 0.25 → 0.50 | 300k |
 | [Scene Play](../configs/cvae_action_tuned/scene_play.yaml)                     |           63.2 |    7.2 ± 1.63 |          5.6 ± 1.45 |   36.4 ± 3.04 |           +29.2 |           −26.8 | 0.15 → 0.30 | 100k |
 | [Scene Noisy](../configs/cvae_action_tuned/scene_noisy.yaml)                   |           47.2 |    0.0 ± 0.00 |          0.4 ± 0.40 |   20.8 ± 2.57 |           +20.8 |           −26.4 | 0.05 → 0.40 | 350k |
-| **Mean of 16, without Cube Quadruple**                                  | **54.8** | **31.4** |       **28.3** | **42.4** | **+11.0** | **−12.4** |           — |   — |
+| **Mean of 16, without Cube Quadruple**                                  | **54.0** | **31.4** |       **28.3** | **42.4** | **+11.0** | **−11.6** |           — |   — |
 
 The small network scored 28.3% on average against 31.4% for the larger one, and
 28.7% against 28.9% without Puzzle 4×4 Play. Four environments differ by more than
@@ -73,7 +76,7 @@ environments: six Cube without Quadruple, eight Puzzle, and two Scene.
 | -------------------- | :-----------: | :------------: | ---: | -----: | ----: | -------------: |
 | Untuned small action |       -       |       -       | 37.4 |   27.7 |   3.0 | **28.3** |
 | Untuned action       |       -       |       ✓       | 38.1 |   33.4 |   3.6 | **31.4** |
-| Latent               |      ✓      |       ✓       | 53.5 |   55.6 |  55.2 | **54.8** |
+| Latent               |      ✓      |       ✓       | 53.5 |   54.0 |  55.2 | **54.0** |
 
 With decoder means that the actor outputs a latent and the decoder turns it into
 the action. Similar scale means that the network from state and goal to action has
@@ -86,7 +89,7 @@ does not capture training-seed variability. Search budgets and selected steps
 differ. Both the actor and the learned prior change with the output space,
 including the prior's training objective. The comparison cannot isolate the
 causal effect of the output space. Latent uses its
-[current configs](../configs/experiment).
+[current configs](../configs/experiment), except on Puzzle 3×3 Play as noted above.
 
 ## Tuning details
 
@@ -152,7 +155,7 @@ For Cube Single Play, set `RUN` to the directory printed by training before
 running the evaluation.
 
 ```bash
-export CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda MUJOCO_GL=glfw
+export CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda
 export WANDB_MODE=offline XLA_PYTHON_CLIENT_PREALLOCATE=false
 .venv/bin/python scripts/train.py --config configs/cvae_action_tuned/cube_single_play.yaml --steps 300000
 .venv/bin/python scripts/evaluate.py --config "$RUN/config.yaml" \
@@ -167,14 +170,25 @@ checkpoint as described above. For example:
   agent.policy_width=256 agent.policy_depth=3
 ```
 
-The figure is drawn from [the table&#39;s values](figures/cvae_action_comparison.csv).
+The figure is drawn from [the table's values](figures/cvae_action_comparison.csv).
 Copy that file to `comparison.csv` in an empty folder, then run:
 
 ```bash
 uv run --no-project --with matplotlib python scripts/plot_cvae_action.py "$FOLDER"
 ```
 
-The first seven environments are Cube Single, Double and Triple Play, Puzzle 3×3
-Noisy, Puzzle 4×4 Play and Noisy, and Puzzle 4×6 Play. Their runs are in
-`runs/cvae_action_tuning` and need the scheduler and report from commit `fea7306`.
-The other 11 are in `runs/cvae_action_tuning_11` and use the current scripts.
+To repeat the tuning itself, `serve` trains the baselines and every queued setting,
+and applies the stopping rules above. The other commands act on one stopped
+environment:
+
+```bash
+.venv/bin/python scripts/tune_cvae_action.py serve --gpus 0,1 --jobs-per-gpu 1
+.venv/bin/python scripts/report_cvae_action.py                       # inspect
+.venv/bin/python scripts/tune_cvae_action.py double scene_play --reason "KL at target"
+.venv/bin/python scripts/tune_cvae_action.py confirm scene_play --reason "plateau"
+.venv/bin/python scripts/report_cvae_action.py --export "$FOLDER"
+```
+
+The script covers all 18 environments. The published runs of the first seven (Cube
+Single, Double and Triple Play, Puzzle 3×3 Noisy, Puzzle 4×4 Play and Noisy, and
+Puzzle 4×6 Play) used an earlier version without automatic stopping.

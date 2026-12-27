@@ -1,7 +1,8 @@
 # Method decisions
 
-Choices below are POC settings. Each states its source or the measurement that
-selected it; anything else is an unvalidated design choice.
+Each choice states its source or the measurement that selected it; anything else is
+an unvalidated design choice. The first sections describe the shared representation
+and the deterministic `craft` actor; the main method is the [CVAE](#cvae-baseline).
 
 ## Representation
 
@@ -117,7 +118,7 @@ latent space relative to the data variance), representation, and actor depth.
 A small follow-up: cells A-D cross `actor_output` with `bc_space` on one frozen
 pretrained representation (`init.modules=[representation]`, actor stage only);
 actor size, optimizer, critic term and evaluation episodes are shared
-([commands](../README.md#actor-bc-2x2-ablation)).
+([commands](usage.md#actor-bc-2x2-ablation)).
 
 - **BC is variance-normalized** (`bc_normalization: variance`, `bc_weight = 1`),
   so BC strength means the same in both spaces; cell D keeps the original latent
@@ -199,7 +200,7 @@ All default off or to the earlier behaviour; none has a measured benefit yet.
 
 ## Locomotion configs
 
-`antmaze_*`, `humanoidmaze_*` and `antsoccer_arena_navigate` target the
+The configs in [`configs/locomotion`](../configs/locomotion) target the
 navigate datasets, where CRL's Monte Carlo critic has goals on the same
 trajectory and no stitching is required. None of these settings has a CRAFT
 learning result yet.
@@ -257,8 +258,8 @@ and 0.82-0.85 (cube, scene) or 0.95-0.98 (puzzle) on noisy data, where the
 posterior also encodes per-step action noise. Check `target_kl / prior/kl_train` near 0.5 after 100k steps.
 
 Evidence (success at 200k, one seed unless noted). Absolute targets come from
-a relative-target sweep on branch `adaptive-kl` (target = rho * EMA of
-KL(q || p)) and from fixed-target runs on this branch; "rho" is the realized
+a relative-target sweep (target = rho * EMA of
+KL(q || p)) and from fixed-target runs; "rho" is the realized
 KL(pi || p) / KL(q || p):
 
 | Data (kl_weight 0.01) | rho 0.5 | rho 1 | rho 2 |
@@ -288,10 +289,10 @@ vs `target_kl` with `actor/alpha_train`; `actor/score_gain_val` vs
 
 ### Manipulation tuning
 
-Shipped manipulation configs equal the run stored in `runs/best/<task>/`
-(`scripts/update_best.py --table` prints the current comparison with Table 1 of
-[Three Steps at a Time](https://arxiv.org/abs/2608.30640)). Tuning used seed 0
-and 20 episodes per task; the stored results are 50 episodes per task with
+Shipped manipulation configs equal the selected run of each task. The comparison
+with Table 1 of [Three Steps at a Time](https://arxiv.org/abs/2608.30640) is in
+[manipulation_analysis.md](manipulation_analysis.md). Tuning used seed 0
+and 20 episodes per task; the selected results are 50 episodes per task with
 episode seeds not used for selection. One training seed each, so differences
 below about 0.1 are not resolved.
 
@@ -341,7 +342,7 @@ order of intervention strength:
 | Spread-aware goal noise (`critic_goal_noise`, `policy_goal_noise`, `goal_noise_spread`) | Adds Gaussian noise to training goals, per-sample std ~ U(0, scale). An entry with batch std `s` gets the factor `sqrt(1 - (s/spread)^2)`, so entries that barely vary in the data are noised most. Layout-free | Evaluation goals of puzzle-3x3-play have a random gripper yaw (cos 0.1 ± 0.7) that play data never shows (0.86 ± 0.17); their nearest-data distance is 0.85 against 0.26 within the data. Noise on low-spread entries teaches critic and policy to ignore them |
 | Goal consistency (`goal_consistency`, `data.goal_neighbor_steps` K) | Adds `1 - cos(psi(g), psi(g'))`, where `g'` is a state up to K steps later in the same trajectory (slow features). Layout-free | The arm changes within K steps, the objects mostly do not, so the goal embedding implicitly down-weights the arm |
 | Shift negatives (`shift_objects` [start, size, count], `shift_range`, `shift_mode`, `shift_weight`) | Moves one object of the critic goal horizontally by `shift_range`. `negative`: the moved goal is a negative. `rank`: true goal > moved by r > moved by r + r' (both from the range) | The noisy-cube critic cannot separate "placed" from "5 cm off". Needs the observation layout (object position entries), so it is the strongest intervention and is reported separately |
-| Goal masking (`goal_start`) | Hides the goal entries before `goal_start` (the arm) from critic and policies | Diagnostic only: equivalent to OGBench's separate `-oraclerep` setting, not comparable with Table 1. puzzle-3x3-play reached 100% with it; results are kept in `runs/final_masked`, not `runs/best` |
+| Goal masking (`goal_start`) | Hides the goal entries before `goal_start` (the arm) from critic and policies | Diagnostic only: equivalent to OGBench's separate `-oraclerep` setting, not comparable with Table 1. puzzle-3x3-play reached 100% with it |
 
 `negative` shift negatives push every moved goal down equally, so the critic
 loses the order between 10 and 20 cm (0.39-0.75 correct); `rank` keeps it
@@ -356,7 +357,7 @@ update as `craft`) and `scripts/evaluate_snapshots.py`.
 
 ## Diagnostics to read before conclusions
 
-Success alone is insufficient. The [README metrics table](../README.md#metrics)
+Success alone is insufficient. The [metrics reference](metrics.md)
 lists what each logged metric diagnoses; also compare multiple seeds and compute.
 
 ## Direct-action CVAE
@@ -399,6 +400,6 @@ All are off by default, so shipped configs behave as before.
 | `critic_goal_noise`, `policy_goal_noise`, `goal_noise_spread` | Add Gaussian noise to the critic's and the policies' training goals, with a per-sample std from U(0, value). An entry with batch std `s` gets the factor `sqrt(1 - (s/spread)^2)`. The actor's score still reads the clean goal | Evaluation goals contain arm poses the data never shows. Entries that barely vary are the least constrained by the data |
 | `goal_consistency` with `data.goal_neighbor_steps` K | Add `1 - cos` between the embeddings of a critic goal and of a state up to K steps later | The arm moves within K steps and the objects mostly do not |
 
-The two goal options come from the latent experiments on the
-`chunk_length_ablation` branch and use its settings. Neither reads the
+The two goal options come from the
+[latent chunk-length ablation](chunk_length_ablation.md) and use its settings. Neither reads the
 environment's state layout.

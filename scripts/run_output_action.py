@@ -1,4 +1,4 @@
-"""Run the output-action configs, with one training process per selected GPU."""
+"""Run configs/cvae_action or configs/craft_action, with one training process per selected GPU."""
 
 import argparse
 import os
@@ -84,7 +84,7 @@ def main():
     )
     parser.add_argument("--method", choices=("craft", "cvae"), default="craft")
     args = parser.parse_args()
-    folder = "cvae_action" if args.method == "cvae" else "output_action"
+    folder = "cvae_action" if args.method == "cvae" else "craft_action"
     gpus = [gpu.strip() for gpu in args.gpus.split(",")]
     if not all(gpus) or len(set(gpus)) != len(gpus) or "-1" in gpus:
         parser.error("--gpus requires distinct GPU IDs")

@@ -62,9 +62,14 @@ MANIPULATION = {
 
 class ConfigTests(unittest.TestCase):
     def test_all_shipped_configs_load_with_defaults_where_unset(self):
-        # Shipped configs on this branch are the CVAE baseline; CRAFT tests use
-        # tests/fixtures/craft_smoke.yaml.
-        paths = sorted(Path("configs/experiment").glob("*.yaml"))
+        # These configs use the CVAE; CRAFT tests use tests/fixtures/craft_smoke.yaml.
+        paths = sorted(
+            (
+                *Path("configs/experiment").glob("*.yaml"),
+                *Path("configs/locomotion").glob("*.yaml"),
+            ),
+            key=lambda path: path.stem,
+        )
         self.assertEqual(
             [p.stem for p in paths],
             [

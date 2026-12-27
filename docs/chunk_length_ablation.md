@@ -1,4 +1,4 @@
-# Chunk-length ablation
+# Latent chunk-length ablation
 
 This ablation asks whether the CVAE actor can generate longer action chunks (training length H = 10, 25 or 50) and still match the shipped H = 5 results. A chunk of H actions is generated, the first h ≤ H are executed, and then the policy replans. Every trained model is evaluated at several h.
 
@@ -241,4 +241,4 @@ also picked by these same scores, which makes them slightly optimistic.
 
 - **One seed.** Differences under about 10 points are within the run-to-run spread seen between snapshots (for example, cube-double-play H = 5 reruns span 42–55).
 - **No held-out results for the failed runs.** Their comparison uses tuning results, against a tuning rerun of H = 5.
-- **Shipped configs are unchanged.** The ablation checkpoints are in `runs/final_hz/` and the full per-snapshot tuning tables are in `runs/final_hz/summary.md` (both are untracked run data).
+- **Shipped configs are unchanged.** The ablation changes only the settings listed above.

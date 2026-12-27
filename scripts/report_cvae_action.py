@@ -1,4 +1,4 @@
-"""Inspect the live tuning campaign and export its merged, auditable results."""
+"""Inspect the tuning campaign of tune_cvae_action.py and export its merged, auditable results."""
 
 import argparse
 import csv
@@ -116,8 +116,7 @@ def save_config(job):
 
 
 def runs_script(entry, name):
-    """Remote evaluations hold the whole command line in one ssh argument."""
-    return any(f"scripts/{name}.py" in part for part in entry["command"])
+    return f"scripts/{name}.py" in entry["command"]
 
 
 def wall_hours(history):

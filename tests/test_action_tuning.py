@@ -176,7 +176,7 @@ class TuningTests(unittest.TestCase):
         path = self.root / job["name"] / "state.json"
         calls = []
 
-        def evaluate(job, c, seed):
+        def evaluate(job, c, seed, **_):
             calls.append((c["setting"], seed))
             if seed == 777:
                 self.assertEqual(tune.read(path)["locked"][-1]["setting"], "double")
@@ -196,46 +196,27 @@ class TuningTests(unittest.TestCase):
         self.assertEqual(resumed["phase"], "done")
         self.assertEqual(resumed["locked"][-1]["setting"], "double")
 
-    def test_evaluation_runs_on_a_cpu_node_and_returns_the_session(self):
+    def test_evaluation_runs_on_the_cpu_in_batches(self):
         job = self.queued()
-        session = f"runs/{job['name']}/evaluations/x-task1-now"
-        remote = f"{tune.EVAL_ROOT}/repo/{session}"
-        snapshot = Path("runs/x/snapshot-50000.msgpack")
-        command = ["scripts/evaluate.py", "--restore", snapshot]
-        launched = []
+        launched, active = [], []
 
         def launch(job, command, environment):
-            log = self.root / "log"
-            log.write_text(f"Session saved to {remote}\n")
-            launched.append(command)
-            proc = unittest.mock.Mock(wait=lambda: 0)
+            task = command[-1]
+            log = self.root / f"log-{task}"
+            log.write_text(f"Session saved to {Path.cwd() / 'runs/x' / task}\n")
+            launched.append((command, environment))
+            active.append(task)
+            self.assertLessEqual(len(active), 2)
+            proc = unittest.mock.Mock(wait=lambda: active.remove(task) or 0)
             return {"log": str(log), "command": command}, proc
 
-        with (
-            patch.object(tune, "evaluation_host", return_value="ws8"),
-            patch.object(tune, "push") as push,
-            patch.object(tune, "launch", launch),
-            patch.object(tune.subprocess, "run") as run,
-            patch.object(Path, "mkdir"),
-        ):
+        commands = {i: ["scripts/evaluate.py", f"t{i}"] for i in range(1, 6)}
+        with patch.object(tune, "launch", launch):
             self.assertEqual(tune.execute(job, {}), {})
-            result = tune.execute(job, {1: command})
-        push.assert_called_once_with("ws8", [str(snapshot)])
-        self.assertEqual(result, {1: Path(session)})
-        # Nothing runs locally, and the completion marker is copied last.
-        self.assertEqual(launched[0][0], "ssh")
-        self.assertIn(
-            "JAX_PLATFORMS=cpu taskset -c",
-            launched[0][-1].replace(
-                f"PYTHONPATH={tune.EVAL_ROOT}/repo/src:{tune.EVAL_ROOT}/repo/.venv/lib/"
-                "python3.12/site-packages ",
-                "",
-            ),
-        )
-        copies = [c.args[0] for c in run.call_args_list]
-        self.assertIn("--exclude=/status.json", copies[0])
-        self.assertNotIn("--exclude=/status.json", copies[1])
-        self.assertTrue(report.runs_script({"command": launched[0]}, "evaluate"))
+            result = tune.execute(job, commands, workers=2)
+        self.assertEqual(result, {i: Path(f"runs/x/t{i}") for i in range(1, 6)})
+        self.assertEqual({e["JAX_PLATFORMS"] for _, e in launched}, {"cpu"})
+        self.assertTrue(report.runs_script({"command": launched[0][0]}, "evaluate"))
 
     def test_rollout_windows_and_equal_budget_sensitivity(self):
         rows = {}
