@@ -58,7 +58,7 @@ class RandomEngine:
             self._numpy[name].bit_generator.state = deepcopy(value)
 
 
-def make_random_engines(seed):
+def make_random_engines(seed, *, evaluation_seed=None):
     """Seed legacy APIs once and return (training_engine, evaluation_engine).
 
     CRAFT uses the explicit streams, not the legacy global APIs. JAX engine state
@@ -66,11 +66,15 @@ def make_random_engines(seed):
     """
     if type(seed) is not int or not 0 <= seed < 2**32:
         raise ValueError("seed must be an integer in [0, 2**32)")
+    if evaluation_seed is None:
+        evaluation_seed = seed
+    if type(evaluation_seed) is not int or not 0 <= evaluation_seed < 2**32:
+        raise ValueError("evaluation_seed must be an integer in [0, 2**32)")
     random.seed(seed)
     np.random.seed(seed)
-    root = jax.random.key(seed, impl="threefry2x32")
 
-    def engine(role):
+    def engine(seed, role):
+        root = jax.random.key(seed, impl="threefry2x32")
         key = jax.random.fold_in(root, role)
         rngs = nnx.Rngs(
             params=jax.random.fold_in(key, 0),
@@ -83,4 +87,4 @@ def make_random_engines(seed):
         }
         return RandomEngine(seed, role, rngs, generators)
 
-    return engine(0), engine(1)
+    return engine(seed, 0), engine(evaluation_seed, 1)

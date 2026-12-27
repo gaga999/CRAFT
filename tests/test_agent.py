@@ -17,7 +17,7 @@ from craft.evaluators.rollout import evaluate_rollouts
 from craft.losses.actor import actor_loss, advantage_weights
 from craft.losses.contrastive import contrastive_loss, pairwise_auc
 from craft.losses.reconstruction import reconstruction_mse
-from craft.models.tokens import MixerBlock
+from craft.models.tokens import MAX_ELEMENTWISE_TOKENS, MixerBlock
 from craft.utils.checkpoint import (
     load_modules,
     pure_state,
@@ -126,7 +126,7 @@ class MixerTests(unittest.TestCase):
             y = y @ second.kernel[0] + second.bias[...]
             return x + jnp.swapaxes(y, -1, -2)
 
-        for tokens, width in ((5, 16), (6, 16), (6, 128)):
+        for tokens, width in ((5, 16), (6, 16), (6, 128), (26, 16)):
             with self.subTest(tokens=tokens, width=width):
                 engine, _ = make_random_engines(0)
                 block = MixerBlock(width, tokens, True, rngs=engine.jax)
@@ -143,6 +143,8 @@ class MixerTests(unittest.TestCase):
                 )(block, x)
                 for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(expected)):
                     np.testing.assert_allclose(a, b, rtol=2e-5, atol=2e-6)
+                if tokens > MAX_ELEMENTWISE_TOKENS:
+                    continue
                 primitives = str(jax.make_jaxpr(block.token_mlp)(x))
                 # Convolution/matmul kernel gradients are slow when vmapped.
                 self.assertNotIn("conv_general_dilated[", primitives)

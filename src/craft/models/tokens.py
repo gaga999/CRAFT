@@ -5,6 +5,8 @@ from flax import nnx
 
 from craft.models.mlp import MLP
 
+MAX_ELEMENTWISE_TOKENS = 8
+
 
 class TokenPointwiseLinear(nnx.Module):
     """Mix token channels in [batch, tokens, width] without swapping axes."""
@@ -20,12 +22,15 @@ class TokenPointwiseLinear(nnx.Module):
         )
 
     def __call__(self, x):
-        # Token counts are tiny, so an elementwise product and reduction beats a
-        # width-1 convolution or a matrix product, whose kernel gradient contracts
-        # over batch x width (4-5x slower when several runs are vmapped).
-        mixed = (
-            x[:, :, None, :] * self.kernel[...].astype(x.dtype)[0][None, :, :, None]
-        ).sum(1)
+        # Few tokens: an elementwise product and reduction beats a width-1
+        # convolution or a matrix product, whose kernel gradient contracts over
+        # batch x width (4-5x slower when several runs are vmapped). Its cost grows
+        # with the squared token count: at 51 tokens the matrix product is 10x faster.
+        kernel = self.kernel[...].astype(x.dtype)[0]
+        if min(kernel.shape) > MAX_ELEMENTWISE_TOKENS:
+            mixed = jnp.einsum("bic,io->boc", x, kernel)
+        else:
+            mixed = (x[:, :, None, :] * kernel[None, :, :, None]).sum(1)
         return mixed + self.bias[...].astype(x.dtype)[None, :, None]
 
 
