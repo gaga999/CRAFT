@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CRAFT: Action Chunk Generation from Critic Representations</title>
+<meta name="description" content="A latent actor that generates action chunks in the critic's own representation space, for offline goal-conditioned RL.">
+<meta property="og:title" content="Leveraging Critic Representations for Action Chunk Generation in Contrastive Reinforcement Learning">
+<meta property="og:image" content="https://gaga999.github.io/CRAFT/static/images/architecture.png">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%232d4f89'/><rect x='4' y='4' width='8' height='8' fill='white'/></svg>">
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<header>
+  <h1>Leveraging Critic Representations for Action Chunk Generation in Contrastive Reinforcement Learning</h1>
+  <p class="authors"><span>Jie-Yuan Cheng<sup>1</sup>,</span> <span>Si-Xian Hsu<sup>2</sup>,</span> <span>Wen-Ai Ho<sup>2</sup>,</span> <span>Yi-An Wang<sup>1</sup>,</span> <span>Yu-Hung Cheng<sup>1</sup></span></p>
+  <p class="affil"><sup>1</sup>Computer Science and Information Engineering, <sup>2</sup>Electrical Engineering, National Taiwan University<br>Authors are listed alphabetically by given name.</p>
+  <nav class="links" aria-label="Resources"><a href="https://github.com/gaga999/CRAFT">Code</a><a href="#background">Background</a><a href="#compare">Videos</a><a href="#results">Results</a><a href="#data">Data</a><span>Poster (coming soon)</span><span>Report (coming soon)</span></nav>
+  <p class="tldr"><strong>In short:</strong> contrastive RL can learn a good critic from action chunks, but turning it into a good policy is hard. We let the actor <strong>generate chunks in the critic’s own latent space</strong>, and success rises on most tasks.</p>
+  <div class="stats">
+    <div><b>54.0%</b><span>mean success over 16 datasets, against 42.4% for Action, which outputs actions directly</span></div>
+    <div><b>15 of 16</b><span>datasets where Latent is best among the four methods we compare</span></div>
+    <div><b>+13.0 points</b><span>over Action when generating 25 actions and replanning every 5</span></div>
+  </div>
+  <div class="clips">
+    <figure><div class="shot"><video src="static/videos/cube_single.mp4" poster="static/images/cube_single_start.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Cube Single"></video><div class="goal"><img src="static/images/cube_single_goal.jpg" alt="Goal state"><b>Goal</b></div><button type="button" class="toggle" aria-label="Pause video: Cube Single">❚❚</button></div>
+      <figcaption><strong>Cube Single</strong>Move the cube to its target.</figcaption></figure>
+    <figure><div class="shot"><video src="static/videos/cube_double.mp4" poster="static/images/cube_double_start.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Cube Double"></video><div class="goal"><img src="static/images/cube_double_goal.jpg" alt="Goal state"><b>Goal</b></div><button type="button" class="toggle" aria-label="Pause video: Cube Double">❚❚</button></div>
+      <figcaption><strong>Cube Double</strong>Move two cubes in one episode.</figcaption></figure>
+    <figure><div class="shot"><video src="static/videos/scene.mp4" poster="static/images/scene_start.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Scene"></video><div class="goal"><img src="static/images/scene_goal.jpg" alt="Goal state"><b>Goal</b></div><button type="button" class="toggle" aria-label="Pause video: Scene">❚❚</button></div>
+      <figcaption><strong>Scene</strong>Open the drawer and the window.</figcaption></figure>
+    <figure><div class="shot"><video src="static/videos/puzzle_4x4.mp4" poster="static/images/puzzle_4x4_start.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Puzzle 4×4"></video><div class="goal"><img src="static/images/puzzle_4x4_goal.jpg" alt="Goal state"><b>Goal</b></div><button type="button" class="toggle" aria-label="Pause video: Puzzle 4×4">❚❚</button></div>
+      <figcaption><strong>Puzzle 4×4</strong>Press buttons until all are red.</figcaption></figure>
+  </div>
+  <p class="note" style="margin:12px auto 0;max-width:none">Successful rollouts of our final latent actors at 2× speed, each from the first episode we recorded.</p>
+</header>
+<main>
+<section id="background">
+  <h2>Background: contrastive RL in one minute</h2>
+  <p><strong>The setting.</strong> A robot gets a goal, such as where each cube should end up. It learns only from recorded trajectories, with no rewards and no new practice. This is offline goal-conditioned RL.</p>
+  <p><strong>The idea.</strong> Contrastive RL (CRL) turns “will this action reach the goal?” into a matching game. States that came later in the same trajectory are true matches. States from other trajectories are false ones.</p>
+  <div class="chart panels diagram"><svg viewBox="0 0 480 210" role="img" aria-label="A recorded trajectory gives a positive goal from its own future. Other trajectories give negative goals.">
+<path d="M30 70C110 20 190 110 270 62S400 40 450 66" fill="none" stroke="#8a94a3" stroke-width="2"/><path d="M30 165C120 200 200 120 290 160S410 180 450 150" fill="none" stroke="#c3cad4" stroke-width="2"/>
+<circle cx="105" cy="55.7" r="8" fill="#2d4f89"/><path d="M105 55.7L115 57.2L125 59.2L135 61.5L145 64.0L155 66.5L165 69.0" fill="none" stroke="#2d4f89" stroke-width="6" stroke-linecap="round"/><circle cx="345" cy="35.6" r="8" fill="#1c7a45"/><circle cx="250" cy="149.3" r="8" fill="#b3372f"/>
+<text x="62" y="30">state s, action chunk a</text><text x="305" y="22">future goal g⁺</text><text x="180" y="124">goal from elsewhere g⁻</text><text class="m" x="30" y="105">one recorded trajectory</text><text class="m" x="30" y="205">another trajectory</text></svg><svg viewBox="0 0 480 210" role="img" aria-label="In the representation space, the state-action point is pulled towards the future goal and pushed from other goals.">
+<rect x="20" y="10" width="440" height="175" rx="10" fill="#f3f6fa"/><circle cx="200" cy="95" r="9" fill="#2d4f89"/><circle cx="300" cy="62" r="9" fill="#1c7a45"/><circle cx="100" cy="150" r="9" fill="#b3372f"/><circle cx="370" cy="155" r="9" fill="#b3372f"/>
+<path d="M214 90L284 67" stroke="#1c7a45" stroke-width="3"/><path d="M190 101L112 143M213 101L356 150" stroke="#b3372f" stroke-width="2" stroke-dasharray="5 5"/>
+<text x="150" y="78">φ(s, a)</text><text x="315" y="58">ψ(g⁺)</text><text x="62" y="174">ψ(g⁻)</text><text x="385" y="150">ψ(g⁻)</text><text class="m" x="222" y="56">pull</text><text class="m" x="290" y="118">push</text><text class="m" x="20" y="205">Similarity φ(s, a) · ψ(g) is the critic’s score</text></svg></div>
+  <p><strong>The result.</strong> The critic scores high when an action makes a goal more likely to be reached. An actor then learns to output actions with high scores while staying close to the data.</p>
+  <p><strong>Action chunks.</strong> Scoring several actions at once shows the critic more of what happens next. The actor must then output all of them, and that is the step we improve.</p>
+  <details><summary>Show the math</summary>
+    <p>The critic compares two learned embeddings, one for the state and action chunk and one for the goal:</p>
+    <p class="eq">f(s, a<sub>1:H</sub>, g) = φ(s, a<sub>1:H</sub>) · ψ(g)</p>
+    <p>For a batch of N pairs, goal g<sub>i</sub> is drawn from the future of (s<sub>i</sub>, a<sub>i</sub>), at a distance set by the discount γ. Every other goal in the batch is a negative. With σ the sigmoid, the critic minimizes</p>
+    <p class="eq">L<sub>CRL</sub> = −(1/N) Σ<sub>i</sub> [ log σ(f<sub>ii</sub>) + Σ<sub>j≠i</sub> log σ(−f<sub>ij</sub>) ]</p>
+    <p>At the optimum, the score measures how much the actions raise the chance of reaching g, up to a constant c:</p>
+    <p class="eq">f*(s, a, g) = log [ p(g | s, a) / p(g) ] + c</p>
+    <p>Since p(g) does not depend on the action, ranking actions by f ranks them by the discounted probability of reaching the goal. In our method, the encoder’s latent <em>z</em> feeds φ, and the actor is trained with</p>
+    <p class="eq">L<sub>actor</sub> = −f(s, D(s, z), g) / |f| + α · KL( π(z | s, g) ‖ p(z | s, g) ),&nbsp; z ~ π</p>
+    <p class="note">D is the decoder, p(z | s, g) the learned prior, and |f| the batch mean of the score’s size, treated as a constant. α adapts so that the KL stays near its target. Puzzle 3×3 averages the negatives instead of summing them.</p>
+  </details>
+</section>
+
+<section id="method">
+  <h2>Act in the space the critic already understands</h2>
+  <div class="split">
+    <div><h3>Usual approach: Action</h3><div class="flow"><i>state, goal</i>→<i>actor</i>→<i>action chunk</i></div><p>The actor searches the full action space. The critic only scores the result.</p></div>
+    <div><h3>Ours: Latent</h3><div class="flow"><i>state, goal</i>→<i>actor</i>→<i class="key">critic’s latent z</i>→<i>decoder</i>→<i>action chunk</i></div><p>The actor picks a point in the critic’s space. A decoder turns it into actions.</p></div>
+  </div>
+  <ol class="steps">
+    <li><h3>Learn the space</h3>Encode state and action chunk into <em>z</em>, which must predict future goals and rebuild the actions.</li>
+    <li><h3>Learn what is plausible</h3>A prior learns which latents the data contains for each state and goal.</li>
+    <li><h3>Improve the actor</h3>The critic scores the decoded chunk. A KL penalty keeps the actor near the prior.</li>
+  </ol>
+  <details><summary>Show the full architecture</summary>
+  <figure class="arch" style="margin-inline:0"><a href="static/images/architecture.png"><img src="static/images/architecture.png" width="2400" height="1004" alt="Architecture. Left: goal encoder, posterior encoder, critic, decoder and prior are trained on data. Right: the actor outputs a latent, the shared decoder produces a chunk, and the shared posterior encoder re-encodes it for the critic. Below: the critic score, its optimum, the CRL loss and the actor loss."></a>
+  <figcaption>Left: representation learning. Right: policy learning. Dashed arrows are losses.</figcaption></figure>
+  </details>
+</section>
+
+<section id="compare">
+  <h2>Same start, same goal, two actors</h2>
+  <p>Pick a task and watch both. Both actors play the same episode, using the checkpoints of the main results. On the two harder environments, both often finish only part of a task.</p>
+  <div class="picker" id="picker"></div>
+  <figure class="duel" id="duel-figure">
+    <div class="duel-head"><div class="direct-side"><strong style="--c:#d9702b">Action</strong><b class="rate" id="direct-rate"></b><span id="direct-result"></span></div><div><strong style="--c:#2d5fb3">Latent (ours)</strong><b class="rate" id="latent-rate"></b><span id="latent-result"></span></div></div>
+    <div class="shot wide"><video id="duel" autoplay muted loop playsinline preload="metadata" aria-label="Action and Latent side by side"></video><button type="button" class="toggle" aria-label="Pause video">❚❚</button></div>
+    <figcaption class="duel-foot"><img id="duel-goal" alt="Goal state" width="90" height="90"><div><strong id="duel-title"></strong><span id="duel-rate"></span></div></figcaption>
+  </figure>
+  <p class="note">3× speed. Percentages are the main results, with 50 episodes per task. One clip cannot show a rate, so each is the first episode that does not contradict it: an actor that solves a task at least 80% of the time is shown solving it, and one at 20% or below is shown failing. Between those, clips show whatever happened.</p>
+</section>
+
+<section id="results">
+  <h2>Higher success on most manipulation tasks</h2>
+  <p>We test eight <a href="https://seohong.me/projects/ogbench/">OGBench</a> tasks, each with a <em>Play</em> and a <em>Noisy</em> dataset. The largest gain is on Puzzle 3×3 Play, from 41.6% to 84.8%. Action wins on Puzzle 4×4 Play.</p>
+  <div class="legend"><span style="--c:#2d5fb3">Latent (ours), mean 54.0%</span><span style="--c:#d9702b">Action, 42.4%</span><span class="base" style="--c:#8a94a3">CRL+AC, 33.9%</span><span class="base" style="--c:#c3cad4">CRL, 26.7%</span></div>
+  <label class="switch"><input type="checkbox" id="baselines"> Show published baselines</label>
+  <div class="chart panels" id="dots"></div>
+  <h3 class="sub">Mean by task family</h3>
+  <div class="scroll" tabindex="0" role="region" aria-label="Mean success by task family"><table class=""><thead><tr><th>Success (%) ↑</th><th>CRL</th><th>CRL+AC</th><th>Action</th><th>Latent (ours)</th></tr></thead><tbody><tr><td>Cube <small>(6 datasets)</small></td><td>35.5</td><td>35.5</td><td>43.5</td><td><strong>53.5</strong></td></tr><tr><td>Puzzle <small>(8 datasets)</small></td><td>20.5</td><td>30.8</td><td>45.0</td><td><strong>54.0</strong></td></tr><tr><td>Scene <small>(2 datasets)</small></td><td>25.0</td><td>42.0</td><td>28.6</td><td><strong>55.2</strong></td></tr><tr><td>All <small>(16 datasets)</small></td><td>26.7</td><td>33.9</td><td>42.4</td><td><strong>54.0</strong></td></tr></tbody></table></div>
+  <details><summary>Show all numbers</summary><div class="scroll" tabindex="0" role="region" aria-label="Full results table"><table id="full"></table></div><p class="note">Bold is best and underline is second best for each dataset.</p></details>
+</section>
+
+<section id="why">
+  <h2>Why does it help?</h2>
+  <div class="reasons">
+    <div><h3>It chooses better</h3><p>On Puzzle 3×3 Play, Action can press buttons but picks the wrong ones. Told which to press, it catches up.</p>
+      <table><thead><tr><th>Success (%) ↑</th><th>Action</th><th>Latent</th></tr></thead><tbody><tr><td>On its own</td><td>33.6</td><td><strong>73.2</strong></td></tr><tr><td>Told the button</td><td><strong>81.6</strong></td><td>76.4</td></tr></tbody></table></div>
+    <div><h3>It is not just size</h3><p>Matching the size of our actor plus decoder barely helps Action.</p>
+      <table><thead><tr><th>Actor</th><th>Success (%) ↑</th></tr></thead><tbody><tr><td>Action, small</td><td>28.3</td></tr><tr><td>Action, matched size</td><td>31.4</td></tr><tr><td>Latent (ours)</td><td><strong>54.0</strong></td></tr></tbody></table></div>
+    <div><h3>It holds for longer chunks</h3><p>Replanning every 5 actions, Latent keeps its lead as chunks grow.</p>
+      <table><thead><tr><th>Actions generated</th><th>Action</th><th>Latent</th></tr></thead><tbody><tr><td>10</td><td>61.1</td><td><strong>75.8</strong></td></tr><tr><td>25</td><td>48.4</td><td><strong>61.4</strong></td></tr></tbody></table></div>
+  </div>
+  <p class="note">Left: executing the policy mean, seed 4242. Middle: 16 datasets, all with the KL targets chosen for Latent. Tuning them for Action gives the 42.4% above. Latent also had later tuning of other settings on some datasets. Right: eight datasets, without Puzzle 4×4.</p>
+</section>
+
+<section id="limitations">
+  <h2>What it cannot do yet</h2>
+  <ul class="plain">
+    <li><strong>Long plans.</strong> On large puzzles, the critic is close to guessing once nine or more presses remain.</li>
+    <li><strong>One training seed</strong> in the main comparison, so variation between runs is unknown.</li>
+    <li><strong>Not a pure test of the output space.</strong> Latent output also changes the prior and its objective.</li>
+  </ul>
+</section>
+
+<section id="more">
+  <h2>More analysis</h2>
+  <details><summary>Chunk length: replan or execute everything</summary>
+    <p>We generate H actions, then replan after five or execute them all. Latent leads on average in every setting. Running all 25 without replanning hurts both.</p>
+    <div class="legend"><span style="--c:#d9702b">Action</span><span style="--c:#2d5fb3">Latent (ours)</span></div>
+    <div class="chart panels" id="bars"></div>
+    <p class="note">Mean success (%) over eight datasets, each method tuned separately. Puzzle 4×4 is left out because Latent was not run there at H = 25. At H = 10, Action leads on Puzzle 4×4 Noisy, 62.8% to 37.2%. Scores come from checkpoint selection, so both are slightly optimistic.</p>
+  </details>
+  <details><summary>Regularization: adaptive KL is more forgiving</summary>
+    <p>A fixed KL weight α that suits one task can ruin another. Adapting α to a KL <em>target</em> keeps mean success above 50% across the sweep.</p>
+    <div class="scroll" tabindex="0" role="region" aria-label="Regularization sensitivity table"><table class="heat"><thead><tr><th></th><th colspan="3">Fixed α</th><th colspan="3">Adaptive KL target</th></tr><tr><th>Success (%) ↑</th><th>0.3</th><th>1</th><th>3</th><th>0.3×</th><th>1×</th><th>3×</th></tr></thead><tbody><tr><td>Puzzle 4×4 Play</td><td style="background:rgb(175,194,226)">68.9<small>± 7.8</small></td><td style="background:rgb(235,240,248)">16.9<small>± 2.2</small></td><td style="background:rgb(254,254,254)">1.2<small>± 0.7</small></td><td style="background:rgb(151,176,218)">89.7<small>± 3.3</small></td><td style="background:rgb(170,190,224)">73.5<small>± 17.8</small></td><td style="background:rgb(186,203,230)">59.6<small>± 24.8</small></td></tr><tr><td>Scene Play</td><td style="background:rgb(203,215,236)">45.1<small>± 2.7</small></td><td style="background:rgb(205,217,237)">42.9<small>± 1.8</small></td><td style="background:rgb(230,236,246)">22.0<small>± 2.8</small></td><td style="background:rgb(203,216,236)">44.7<small>± 2.3</small></td><td style="background:rgb(212,222,239)">37.6<small>± 5.5</small></td><td style="background:rgb(222,230,243)">28.7<small>± 0.8</small></td></tr><tr><td>Cube Single Noisy</td><td style="background:rgb(161,183,221)">81.7<small>± 5.1</small></td><td style="background:rgb(166,187,223)">76.8<small>± 4.9</small></td><td style="background:rgb(207,218,238)">41.5<small>± 1.6</small></td><td style="background:rgb(172,192,225)">71.6<small>± 3.2</small></td><td style="background:rgb(153,177,218)">88.1<small>± 2.7</small></td><td style="background:rgb(175,194,226)">69.3<small>± 2.9</small></td></tr><tr class="sum"><td>Mean</td><td style="background:rgb(180,198,228)">65.2</td><td style="background:rgb(202,215,236)">45.5</td><td style="background:rgb(230,236,246)">21.6</td><td style="background:rgb(176,195,226)">68.7</td><td style="background:rgb(178,197,227)">66.4</td><td style="background:rgb(194,209,233)">52.5</td></tr></tbody></table></div>
+    <p class="note">Mean ± standard deviation over three training seeds. The two sweeps vary different quantities.</p>
+  </details>
+  <details><summary>Failures: where the critic runs out of range</summary>
+    <div class="split"><div><h3>Large puzzles</h3><p>How often the critic ranks a correct press above a wrong one. Chance is 50%.</p>
+      <div class="scroll" tabindex="0" role="region" aria-label="Critic accuracy table"><table><thead><tr><th>Presses left</th><th>1</th><th>3–4</th><th>5–6</th><th>7–8</th><th>9–10</th></tr></thead><tbody><tr><td>4×5 Play</td><td>99</td><td>89</td><td>70</td><td>56</td><td>50</td></tr><tr><td>4×6 Noisy</td><td>100</td><td>91</td><td>80</td><td>65</td><td>51</td></tr></tbody></table></div>
+      <h3>Precise placement</h3><p>On Cube Triple Noisy, the arm reaches the target cube in 92% of single-cube episodes but places it within 4 cm in only 12%.</p>
+      <p>All results are in simulation. Averages omit Cube Quadruple, where every variant scored 0%.</p></div>
+    <figure><div class="shot"><video src="static/videos/cube_double_swap_failure.mp4" poster="static/images/cube_double_swap_failure_start.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Failure: swapping two cubes"></video><div class="goal"><img src="static/images/cube_double_swap_failure_goal.jpg" alt="Goal state"><b>Goal</b></div><button type="button" class="toggle" aria-label="Pause video: Failure: swapping two cubes">❚❚</button></div>
+      <figcaption><strong>Failure: swapping two cubes</strong>An early checkpoint stacks the cubes and gets stuck. It failed all three attempts.</figcaption></figure></div>
+  </details>
+  <details><summary>Run it yourself</summary>
+    <pre>git clone https://github.com/gaga999/CRAFT.git &amp;&amp; cd CRAFT
+uv sync --locked --extra cuda
+
+# Latent actor (ours)
+uv run --extra cuda craft --config configs/experiment/puzzle_3x3_play.yaml
+# Action actor, tuned
+uv run --extra cuda craft --config configs/cvae_action_tuned/puzzle_3x3_play.yaml --steps 200000
+
+# Evaluate on held-out episodes. Training prints RUN_DIR.
+uv run --extra cuda python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
+  --restore "$RUN_DIR/checkpoint.msgpack" --evaluation-seed 777 evaluation.episodes=50</pre>
+    <p class="note">OGBench downloads each dataset on first use. The <a href="https://github.com/gaga999/CRAFT#readme">README</a> covers CPU use and all options.</p>
+  </details>
+</section>
+
+<section id="data">
+  <h2>Complete data</h2>
+  <p>Every table behind this page. H is the number of actions generated and h the number executed before replanning.</p>
+  <details><summary>Best Latent checkpoints on all 18 datasets, by task</summary>
+    <p>Latent beats the best published method on 15 of 18 datasets.</p><div class="scroll" tabindex="0" role="region" aria-label="Best Latent checkpoints"><table class=""><thead><tr><th>Success (%) ↑</th><th>Best published</th><th>Latent (ours)</th><th>Task 1</th><th>Task 2</th><th>Task 3</th><th>Task 4</th><th>Task 5</th></tr></thead><tbody><tr><td>Cube Single Play</td><td>81.0</td><td><strong>95.2</strong></td><td>96</td><td>96</td><td>94</td><td>98</td><td>92</td></tr><tr><td>Cube Single Noisy</td><td>99.0</td><td><strong>99.2</strong></td><td>100</td><td>100</td><td>98</td><td>98</td><td>100</td></tr><tr><td>Cube Double Play</td><td>40.0</td><td><strong>61.2</strong></td><td>88</td><td>68</td><td>76</td><td>20</td><td>54</td></tr><tr><td>Cube Double Noisy</td><td>25.0</td><td><strong>35.2</strong></td><td>70</td><td>34</td><td>26</td><td>20</td><td>26</td></tr><tr><td>Cube Triple Play</td><td>12.0</td><td><strong>27.2</strong></td><td>68</td><td>38</td><td>24</td><td>0</td><td>6</td></tr><tr><td>Cube Triple Noisy</td><td><strong>9.0</strong></td><td>3.2</td><td>16</td><td>0</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Cube Quadruple Play</td><td>0.0</td><td>0.0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Cube Quadruple Noisy</td><td>0.0</td><td>0.0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Puzzle 3×3 Play</td><td>95.0</td><td><strong>97.2</strong></td><td>100</td><td>98</td><td>100</td><td>88</td><td>100</td></tr><tr><td>Puzzle 3×3 Noisy</td><td>94.0</td><td><strong>100.0</strong></td><td>100</td><td>100</td><td>100</td><td>100</td><td>100</td></tr><tr><td>Puzzle 4×4 Play</td><td>62.0</td><td><strong>76.8</strong></td><td>90</td><td>46</td><td>90</td><td>78</td><td>80</td></tr><tr><td>Puzzle 4×4 Noisy</td><td>42.0</td><td><strong>73.6</strong></td><td>86</td><td>40</td><td>98</td><td>84</td><td>60</td></tr><tr><td>Puzzle 4×5 Play</td><td>19.0</td><td><strong>20.0</strong></td><td>100</td><td>0</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Puzzle 4×5 Noisy</td><td>19.0</td><td><strong>20.0</strong></td><td>100</td><td>0</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Puzzle 4×6 Play</td><td>16.0</td><td><strong>29.6</strong></td><td>76</td><td>72</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Puzzle 4×6 Noisy</td><td>18.0</td><td><strong>27.2</strong></td><td>54</td><td>82</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Scene Play</td><td>54.0</td><td><strong>63.2</strong></td><td>98</td><td>80</td><td>64</td><td>72</td><td>2</td></tr><tr><td>Scene Noisy</td><td>30.0</td><td><strong>47.2</strong></td><td>100</td><td>46</td><td>80</td><td>10</td><td>0</td></tr></tbody></table></div><p class="note">250 episodes per dataset, 50 per task. These scores use the seed that selected checkpoints, so they are slightly optimistic. They are the main results too, except on Puzzle 3×3 Play, where the main results use an earlier model (84.8%). Best published is the highest score in Table 1 of <a href="https://arxiv.org/abs/2608.30640">Korniak et al., 2026</a>. On Puzzle 4×5 the margin is within sampling noise.</p>
+  </details>
+  <details><summary>Action against Latent by task</summary>
+    <div class="scroll" tabindex="0" role="region" aria-label="Per-task success"><table class=""><thead><tr><th>Action / Latent (%)</th><th>Task 1</th><th>Task 2</th><th>Task 3</th><th>Task 4</th><th>Task 5</th><th>Mean</th></tr></thead><tbody><tr><td>Cube Single Play</td><td>98 / 96</td><td>98 / 96</td><td>100 / 94</td><td>92 / 98</td><td>82 / 92</td><td>94.0 / 95.2</td></tr><tr><td>Cube Single Noisy</td><td>86 / 100</td><td>98 / 100</td><td>98 / 98</td><td>78 / 98</td><td>90 / 100</td><td>90.0 / 99.2</td></tr><tr><td>Cube Double Play</td><td>100 / 88</td><td>46 / 68</td><td>80 / 76</td><td>10 / 20</td><td>24 / 54</td><td>52.0 / 61.2</td></tr><tr><td>Cube Double Noisy</td><td>24 / 70</td><td>6 / 34</td><td>0 / 26</td><td>12 / 20</td><td>8 / 26</td><td>10.0 / 35.2</td></tr><tr><td>Puzzle 3×3 Play</td><td>74 / 98</td><td>40 / 84</td><td>40 / 82</td><td>26 / 76</td><td>28 / 84</td><td>41.6 / 84.8</td></tr><tr><td>Puzzle 3×3 Noisy</td><td>100 / 100</td><td>100 / 100</td><td>88 / 100</td><td>80 / 100</td><td>92 / 100</td><td>92.0 / 100.0</td></tr><tr><td>Puzzle 4×4 Play</td><td>88 / 90</td><td>52 / 46</td><td>86 / 90</td><td>88 / 78</td><td>86 / 80</td><td>80.0 / 76.8</td></tr><tr><td>Puzzle 4×4 Noisy</td><td>90 / 86</td><td>52 / 40</td><td>74 / 98</td><td>76 / 84</td><td>64 / 60</td><td>71.2 / 73.6</td></tr><tr><td>Scene Play</td><td>80 / 98</td><td>36 / 80</td><td>54 / 64</td><td>8 / 72</td><td>4 / 2</td><td>36.4 / 63.2</td></tr><tr><td>Scene Noisy</td><td>80 / 100</td><td>4 / 46</td><td>20 / 80</td><td>0 / 10</td><td>0 / 0</td><td>20.8 / 47.2</td></tr><tr><td>Cube Triple Play</td><td>58 / 68</td><td>6 / 38</td><td>6 / 24</td><td>0 / 0</td><td>0 / 6</td><td>14.0 / 27.2</td></tr><tr><td>Puzzle 4×6 Play</td><td>74 / 76</td><td>58 / 72</td><td>0 / 0</td><td>0 / 0</td><td>0 / 0</td><td>26.4 / 29.6</td></tr></tbody></table></div><p class="note">The datasets in the videos. These are the main results split by task, 50 episodes each. Both actors generate and execute 5 actions.</p>
+  </details>
+  <details><summary>How Action was tuned</summary>
+    <div class="scroll" tabindex="0" role="region" aria-label="Action tuning study"><table class="last"><thead><tr><th>Success (%) ↑</th><th>Small</th><th>Matched size</th><th>Tuned</th><th>Tuned KL target</th><th>Tuned steps</th></tr></thead><tbody><tr><td>Cube Single Play</td><td>94.0 <small>± 1.5</small></td><td>94.0 <small>± 1.5</small></td><td>94.0 <small>± 1.5</small></td><td>0.15</td><td>300k</td></tr><tr><td>Cube Single Noisy</td><td>91.2 <small>± 1.8</small></td><td>90.0 <small>± 1.9</small></td><td>90.0 <small>± 1.9</small></td><td>0.1</td><td>50k</td></tr><tr><td>Cube Double Play</td><td>28.4 <small>± 2.9</small></td><td>28.4 <small>± 2.9</small></td><td>52.0 <small>± 3.2</small></td><td>0.15 → 0.3</td><td>450k</td></tr><tr><td>Cube Double Noisy</td><td>2.4 <small>± 1.0</small></td><td>0.8 <small>± 0.6</small></td><td>10.0 <small>± 1.9</small></td><td>0.05 → 0.4</td><td>250k</td></tr><tr><td>Cube Triple Play</td><td>3.6 <small>± 1.2</small></td><td>14.0 <small>± 2.2</small></td><td>14.0 <small>± 2.2</small></td><td>0.15</td><td>400k</td></tr><tr><td>Cube Triple Noisy</td><td>4.8 <small>± 1.4</small></td><td>1.6 <small>± 0.8</small></td><td>1.2 <small>± 0.7</small></td><td>0.05 → 0.4</td><td>50k</td></tr><tr><td>Cube Quadruple Play</td><td>0.0 <small>± 0.0</small></td><td>0.0 <small>± 0.0</small></td><td>0.0 <small>± 0.0</small></td><td>0.15</td><td>50k</td></tr><tr><td>Cube Quadruple Noisy</td><td>0.0 <small>± 0.0</small></td><td>0.0 <small>± 0.0</small></td><td>0.0 <small>± 0.0</small></td><td>0.1</td><td>50k</td></tr><tr><td>Puzzle 3×3 Play</td><td>39.6 <small>± 3.1</small></td><td>41.6 <small>± 3.1</small></td><td>41.6 <small>± 3.1</small></td><td>0.25</td><td>200k</td></tr><tr><td>Puzzle 3×3 Noisy</td><td>58.8 <small>± 3.1</small></td><td>39.2 <small>± 3.1</small></td><td>92.0 <small>± 1.7</small></td><td>0.5 → 1</td><td>850k</td></tr><tr><td>Puzzle 4×4 Play</td><td>21.6 <small>± 2.6</small></td><td>69.6 <small>± 2.9</small></td><td>80.0 <small>± 2.5</small></td><td>0.25 → 0.5</td><td>300k</td></tr><tr><td>Puzzle 4×4 Noisy</td><td>54.8 <small>± 3.1</small></td><td>58.0 <small>± 3.1</small></td><td>71.2 <small>± 2.9</small></td><td>0.25 → 0.5</td><td>150k</td></tr><tr><td>Puzzle 4×5 Play</td><td>12.8 <small>± 2.1</small></td><td>16.8 <small>± 2.4</small></td><td>16.4 <small>± 2.3</small></td><td>0.25 → 1</td><td>350k</td></tr><tr><td>Puzzle 4×5 Noisy</td><td>17.6 <small>± 2.4</small></td><td>15.6 <small>± 2.3</small></td><td>17.6 <small>± 2.4</small></td><td>0.25 → 0.5</td><td>50k</td></tr><tr><td>Puzzle 4×6 Play</td><td>9.2 <small>± 1.8</small></td><td>17.2 <small>± 2.4</small></td><td>26.4 <small>± 2.8</small></td><td>0.25 → 0.5</td><td>500k</td></tr><tr><td>Puzzle 4×6 Noisy</td><td>7.2 <small>± 1.6</small></td><td>8.8 <small>± 1.8</small></td><td>14.8 <small>± 2.2</small></td><td>0.25 → 0.5</td><td>300k</td></tr><tr><td>Scene Play</td><td>5.6 <small>± 1.4</small></td><td>7.2 <small>± 1.6</small></td><td>36.4 <small>± 3.0</small></td><td>0.15 → 0.3</td><td>100k</td></tr><tr><td>Scene Noisy</td><td>0.4 <small>± 0.4</small></td><td>0.0 <small>± 0.0</small></td><td>20.8 <small>± 2.6</small></td><td>0.05 → 0.4</td><td>350k</td></tr><tr><td>Mean of 16</td><td>28.3</td><td>31.4</td><td>42.4</td><td>–</td><td>–</td></tr></tbody></table></div><p class="note">250 held-out episodes per cell, seed 777, ± one standard error. Small uses the Latent actor’s network size. Matched size has as many parameters as our actor plus decoder. Tuned also searches the KL target, and is the Action of the main results.</p>
+  </details>
+  <details><summary>Chunk length on every dataset</summary>
+    <div class="scroll" tabindex="0" role="region" aria-label="Chunk length by dataset"><table class=""><thead><tr><th></th><th></th><th colspan="2">Execute 5</th><th colspan="2">Execute 10</th><th colspan="2">Execute 25</th></tr><tr><th>Success (%) ↑</th><th>H</th><th>Action</th><th>Latent</th><th>Action</th><th>Latent</th><th>Action</th><th>Latent</th></tr></thead><tbody><tr><td>Cube Single Play</td><td>10</td><td>94.4</td><td><strong>98.8</strong></td><td>97.2</td><td><strong>99.2</strong></td><td></td><td></td></tr><tr><td></td><td>25</td><td>90.4</td><td><strong>99.2</strong></td><td>92.4</td><td><strong>100.0</strong></td><td>57.2</td><td><strong>94.4</strong></td></tr><tr><td></td><td>50</td><td>81.2</td><td><strong>98.0</strong></td><td><strong>80.0</strong></td><td>74.8</td><td><strong>28.4</strong></td><td>4.0</td></tr><tr><td>Cube Single Noisy</td><td>10</td><td>99.2</td><td><strong>100.0</strong></td><td>90.8</td><td><strong>99.2</strong></td><td></td><td></td></tr><tr><td></td><td>25</td><td>95.2</td><td><strong>100.0</strong></td><td>77.6</td><td><strong>98.0</strong></td><td>25.2</td><td><strong>37.2</strong></td></tr><tr><td>Cube Double Play</td><td>10</td><td><strong>58.8</strong></td><td>54.8</td><td>43.2</td><td><strong>50.4</strong></td><td></td><td></td></tr><tr><td></td><td>25</td><td>22.0</td><td><strong>43.6</strong></td><td>22.0</td><td><strong>57.6</strong></td><td>12.4</td><td><strong>21.6</strong></td></tr><tr><td>Cube Double Noisy</td><td>10</td><td>10.4</td><td><strong>37.6</strong></td><td>15.2</td><td><strong>31.2</strong></td><td></td><td></td></tr><tr><td></td><td>25</td><td>6.8</td><td><strong>31.6</strong></td><td>3.6</td><td><strong>27.2</strong></td><td>0.8</td><td><strong>10.8</strong></td></tr><tr><td>Scene Play</td><td>10</td><td>67.2</td><td><strong>71.6</strong></td><td><strong>72.8</strong></td><td>70.0</td><td></td><td></td></tr><tr><td></td><td>25</td><td><strong>71.2</strong></td><td>66.0</td><td>52.4</td><td><strong>59.6</strong></td><td>6.0</td><td><strong>15.2</strong></td></tr><tr><td>Scene Noisy</td><td>10</td><td>19.2</td><td><strong>55.2</strong></td><td>16.0</td><td><strong>54.4</strong></td><td></td><td></td></tr><tr><td></td><td>25</td><td>14.4</td><td><strong>37.2</strong></td><td>9.6</td><td><strong>43.2</strong></td><td>6.8</td><td><strong>25.6</strong></td></tr><tr><td>Puzzle 3×3 Play</td><td>10</td><td>76.8</td><td><strong>90.4</strong></td><td>72.8</td><td><strong>85.6</strong></td><td></td><td></td></tr><tr><td></td><td>25</td><td>71.6</td><td><strong>91.2</strong></td><td>48.4</td><td><strong>53.6</strong></td><td>15.6</td><td><strong>36.0</strong></td></tr><tr><td>Puzzle 3×3 Noisy</td><td>10</td><td>62.4</td><td><strong>97.6</strong></td><td>41.6</td><td><strong>66.0</strong></td><td></td><td></td></tr><tr><td></td><td>25</td><td>15.6</td><td><strong>22.0</strong></td><td><strong>22.8</strong></td><td>19.2</td><td>1.6</td><td><strong>10.4</strong></td></tr><tr><td>Puzzle 4×4 Play</td><td>10</td><td>40.8</td><td><strong>76.4</strong></td><td><strong>64.0</strong></td><td>58.8</td><td></td><td></td></tr><tr><td></td><td>25</td><td>56.4</td><td>–</td><td>37.2</td><td>–</td><td>8.0</td><td>–</td></tr><tr><td>Puzzle 4×4 Noisy</td><td>10</td><td><strong>62.8</strong></td><td>37.2</td><td><strong>37.6</strong></td><td>17.6</td><td></td><td></td></tr><tr><td></td><td>25</td><td>55.2</td><td>–</td><td>22.8</td><td>–</td><td>5.2</td><td>–</td></tr></tbody></table></div><p class="note">Selection scores, 250 episodes per cell. Bold is the better method. Latent was not run on Puzzle 4×4 at H = 25. At H = 50 with all 50 actions executed, Cube Single Play falls to 41.6% for Action and 1.2% for Latent.</p>
+  </details>
+  <details><summary>Puzzle 3×3 Play, taken apart</summary>
+    <p>All rows run trained policies on Puzzle 3×3 Play without retraining. Action (small) has the same actor size as Latent.</p><div class="scroll" tabindex="0" role="region" aria-label="Puzzle 3×3 Play ablations"><table class=""><thead><tr><th>Success (%) ↑</th><th>Latent</th><th>Action</th><th>Action (small)</th></tr></thead><tbody><tr><td>Actor, mean chunk</td><td>73.2</td><td>33.6</td><td>35.2</td></tr><tr><td>Actor, best of 8 by critic</td><td>84.8</td><td>40.4</td><td>44.4</td></tr><tr><td>Actor, best of 8, passed through encoder and decoder</td><td>85.2</td><td>55.6</td><td>58.0</td></tr><tr><td>Actor, best of 64 by critic</td><td>86.4</td><td>49.6</td><td>49.2</td></tr><tr><td>Prior, mean chunk</td><td>0.0</td><td>0.4</td><td>0.0</td></tr><tr><td>Prior, best of 64 by critic</td><td>52.4</td><td>33.6</td><td>31.6</td></tr><tr><td>Told a correct button by a solver</td><td>76.4</td><td>81.6</td><td>73.6</td></tr><tr><td>Critic picks among correct buttons</td><td>76.0</td><td>86.8</td><td>74.0</td></tr><tr><td>Critic picks among all 9 buttons</td><td>23.6</td><td>35.6</td><td>31.6</td></tr></tbody></table></div><div class="scroll" tabindex="0" role="region" aria-label="Button statistics"><table class=""><thead><tr><th>Button statistics</th><th>Latent</th><th>Action</th><th>Action (small)</th></tr></thead><tbody><tr><td>Correct presses</td><td>77.2%</td><td>62.5%</td><td>63.8%</td></tr><tr><td>Repeats of the last button</td><td>23.5%</td><td>34.0%</td><td>33.8%</td></tr><tr><td>Presses per episode</td><td>9.2</td><td>12.0</td><td>10.3</td></tr></tbody></table></div><p>Imitation alone never solves the task. Cleaning up Action’s candidates with the encoder and decoder adds about 14 points, but a gap of about 28 points remains.</p><p class="note">250 episodes per cell, evaluation seed 4242, one training seed. Standard error is at most 3.2 points. Button statistics use the mean chunk.</p>
+  </details>
+  <details><summary>How precise is the critic on cubes?</summary>
+    <p>On noisy data the critic is less sure about the last few centimetres, which matches where the policy fails.</p><div class="scroll" tabindex="0" role="region" aria-label="Critic precision on cubes"><table class=""><thead><tr><th>Critic prefers (%)</th><th>Single Noisy</th><th>Double Noisy</th><th>Triple Noisy</th><th>Quadruple Noisy</th><th>Double Play</th><th>Triple Play</th></tr></thead><tbody><tr><td>Cube at the goal over 5 cm off</td><td>96</td><td>80</td><td>77</td><td>73</td><td>94</td><td>93</td></tr><tr><td>5 cm off over 10 cm off</td><td>99</td><td>98</td><td>97</td><td>95</td><td>100</td><td>100</td></tr><tr><td>Right cube moved over another</td><td>–</td><td>98</td><td>99</td><td>98</td><td>100</td><td>99</td></tr></tbody></table></div><p class="note">1,024 pairs per cell with the same arm pose and goal. Chance is 50%.</p>
+  </details>
+  <details><summary>Training settings</summary>
+    <div class="scroll" tabindex="0" role="region" aria-label="Training settings"><table class=""><thead><tr><th>Dataset</th><th>Steps</th><th>KL target</th><th>β</th><th>γ</th><th>Critic</th><th>Actor</th><th>Action choice</th></tr></thead><tbody><tr><td>Cube Single Play</td><td>200k</td><td>0.15</td><td>0.01</td><td>0.95</td><td>cosine</td><td>256 × 3</td><td>mean</td></tr><tr><td>Cube Single Noisy</td><td>300k</td><td>0.1</td><td>0.3</td><td>0.95</td><td>cosine</td><td>256 × 3</td><td>mean</td></tr><tr><td>Cube Double Play</td><td>300k</td><td>0.15</td><td>0.1</td><td>0.95</td><td>dot</td><td>256 × 3</td><td>one sample</td></tr><tr><td>Cube Double Noisy</td><td>100k</td><td>0.05</td><td>1.0</td><td>0.95</td><td>cosine</td><td>256 × 3</td><td>one sample</td></tr><tr><td>Cube Triple Play</td><td>800k</td><td>0.15</td><td>0.1</td><td>0.95</td><td>dot</td><td>512 × 4</td><td>one sample</td></tr><tr><td>Cube Triple Noisy</td><td>600k</td><td>0.05</td><td>1.0</td><td>0.95</td><td>dot</td><td>256 × 3</td><td>mean</td></tr><tr><td>Cube Quadruple Play</td><td>600k</td><td>0.15</td><td>0.1</td><td>0.95</td><td>dot</td><td>256 × 3</td><td>one sample</td></tr><tr><td>Cube Quadruple Noisy</td><td>600k</td><td>0.1</td><td>0.3</td><td>0.95</td><td>dot</td><td>256 × 3</td><td>one sample</td></tr><tr><td>Puzzle 3×3 Play</td><td>100k</td><td>0.25</td><td>0.01</td><td>0.98</td><td>cosine</td><td>256 × 3</td><td>one sample</td></tr><tr><td>Puzzle 3×3 Noisy</td><td>320k</td><td>0.5</td><td>0.01</td><td>0.95</td><td>cosine</td><td>256 × 3</td><td>one sample</td></tr><tr><td>Puzzle 4×4 Play</td><td>650k</td><td>0.25</td><td>0.01</td><td>0.98</td><td>cosine</td><td>256 × 3</td><td>best of 8</td></tr><tr><td>Puzzle 4×4 Noisy</td><td>200k</td><td>0.25</td><td>0.1</td><td>0.98</td><td>cosine</td><td>256 × 3</td><td>best of 8</td></tr><tr><td>Puzzle 4×5 Play</td><td>200k</td><td>0.25</td><td>0.01</td><td>0.98</td><td>cosine</td><td>512 × 4</td><td>best of 8</td></tr><tr><td>Puzzle 4×5 Noisy</td><td>140k</td><td>0.25</td><td>0.1</td><td>0.95</td><td>cosine</td><td>512 × 4</td><td>best of 8</td></tr><tr><td>Puzzle 4×6 Play</td><td>400k</td><td>0.25</td><td>0.01</td><td>0.98</td><td>cosine</td><td>256 × 3</td><td>best of 8</td></tr><tr><td>Puzzle 4×6 Noisy</td><td>340k</td><td>0.25</td><td>0.1</td><td>0.98</td><td>cosine</td><td>256 × 3</td><td>one sample</td></tr><tr><td>Scene Play</td><td>300k</td><td>0.15</td><td>0.01</td><td>0.95</td><td>cosine</td><td>512 × 4</td><td>one sample</td></tr><tr><td>Scene Noisy</td><td>200k</td><td>0.05</td><td>1.0</td><td>0.95</td><td>cosine</td><td>256 × 3</td><td>one sample</td></tr></tbody></table></div><p class="note">Shared by all: H = 5, h = 5, latent size 8 per action, batch size 1,024, learning rate 3 × 10<sup>−4</sup>, training seed 0. β weighs the encoder’s KL to a standard normal. γ sets how far ahead training goals are drawn. Best of 8 means the critic picks among eight candidates. On Puzzle 3×3 Play, the main results use an earlier model with other settings.</p>
+  </details>
+</section>
+
+<section id="cite">
+  <h2>Citation and references</h2>
+  <pre>@misc{craft2026,
+  title  = {Leveraging Critic Representations for Action Chunk Generation
+            in Contrastive Reinforcement Learning},
+  author = {Cheng, Jie-Yuan and Hsu, Si-Xian and Ho, Wen-Ai and
+            Wang, Yi-An and Cheng, Yu-Hung},
+  year   = {2026},
+  note   = {Course project, Robot Perception and Learning,
+            National Taiwan University}
+}</pre>
+  <p class="note">Builds on <a href="https://arxiv.org/abs/2206.07568">Contrastive RL</a>, <a href="https://arxiv.org/abs/2608.30640">Three Steps at a Time</a> (action-chunked CRL), <a href="https://arxiv.org/abs/2010.11944">SPiRL</a> (learned skill priors) and <a href="https://arxiv.org/abs/2410.20092">OGBench</a>.</p>
+</section>
+</main>
+<footer class="affil">Final project for Robot Perception and Learning, National Taiwan University, 2026.</footer>
+<div id="tip" role="status"></div>
+<script src="static/pairs.js"></script>
+<script src="static/charts.js"></script>
+</body>
+</html>

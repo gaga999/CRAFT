@@ -1,0 +1,35 @@
+{
+ "cube_double_swap_failure": {
+  "environment": "cube-double-play-v0",
+  "step": 200000,
+  "seed": 0,
+  "evaluation": {
+   "policy": "actor",
+   "latent": "mean",
+   "execution_length": 2
+  },
+  "attempts": [
+   {
+    "task": 4,
+    "name": "task4_swap",
+    "episode": 0,
+    "success": false,
+    "steps": 500
+   },
+   {
+    "task": 4,
+    "name": "task4_swap",
+    "episode": 1,
+    "success": false,
+    "steps": 500
+   },
+   {
+    "task": 4,
+    "name": "task4_swap",
+    "episode": 2,
+    "success": false,
+    "steps": 500
+   }
+  ]
+ }
+}

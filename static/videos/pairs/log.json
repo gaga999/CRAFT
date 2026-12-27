@@ -1,0 +1,1828 @@
+{
+ "evaluation_seed": 12345,
+ "selection": "first episode where neither actor contradicts its success rate: solved if the rate is at least 80%, failed if at most 20%, anything in between",
+ "pairs": {
+  "cube_single_play": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/cube_single_play/snapshot-300000.msgpack",
+    "step": 300000,
+    "chunk": 5,
+    "variant": "raw:1:5",
+    "success": 0.9400000000000001,
+    "tasks": [
+     0.98,
+     0.98,
+     1.0,
+     0.92,
+     0.82
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "runs/best/cube_single_play/checkpoint.msgpack",
+    "step": 200000,
+    "chunk": 5,
+    "variant": "raw:1:5",
+    "success": 0.952,
+    "tasks": [
+     0.96,
+     0.96,
+     0.94,
+     0.98,
+     0.92
+    ],
+    "rate_seed": 12345
+   },
+   "tasks": [
+    {
+     "name": "task1_horizontal",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 1,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      58,
+      69
+     ]
+    },
+    {
+     "name": "task2_vertical1",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 1,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      61,
+      60
+     ]
+    },
+    {
+     "name": "task3_vertical2",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 1,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      59,
+      60
+     ]
+    },
+    {
+     "name": "task4_diagonal1",
+     "episode": 2,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 1,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      143,
+      59
+     ]
+    },
+    {
+     "name": "task5_diagonal2",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 1,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      65,
+      141
+     ]
+    }
+   ]
+  },
+  "cube_single_noisy": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning_11/cube_single_noisy/baseline-20261222T150221Z-ee09e6cd/snapshot-50000.msgpack",
+    "step": 50000,
+    "chunk": 5,
+    "variant": "raw:1:5",
+    "success": 0.9,
+    "tasks": [
+     0.86,
+     0.98,
+     0.98,
+     0.78,
+     0.9
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "runs/best/cube_single_noisy/checkpoint.msgpack",
+    "step": 300000,
+    "chunk": 5,
+    "variant": "raw:1:5",
+    "success": 0.992,
+    "tasks": [
+     1.0,
+     1.0,
+     0.98,
+     0.98,
+     1.0
+    ],
+    "rate_seed": 12345
+   },
+   "tasks": [
+    {
+     "name": "task1_horizontal",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 1,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      91,
+      71
+     ]
+    },
+    {
+     "name": "task2_vertical1",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 1,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      43,
+      38
+     ]
+    },
+    {
+     "name": "task3_vertical2",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 1,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      105,
+      45
+     ]
+    },
+    {
+     "name": "task4_diagonal1",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 1,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      136,
+      60
+     ]
+    },
+    {
+     "name": "task5_diagonal2",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 1,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      132,
+      66
+     ]
+    }
+   ]
+  },
+  "cube_double_play": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/cube_double_play/snapshot-450000.msgpack",
+    "step": 450000,
+    "chunk": 5,
+    "variant": "raw+sample:1:5",
+    "success": 0.52,
+    "tasks": [
+     1.0,
+     0.46,
+     0.8,
+     0.1,
+     0.24
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "runs/best/cube_double_play/checkpoint.msgpack",
+    "step": 300000,
+    "chunk": 5,
+    "variant": "raw+sample:1:5",
+    "success": 0.612,
+    "tasks": [
+     0.88,
+     0.68,
+     0.76,
+     0.2,
+     0.54
+    ],
+    "rate_seed": 12345
+   },
+   "tasks": [
+    {
+     "name": "task1_single_pnp",
+     "episode": 0,
+     "parts": [
+      [
+       1,
+       2
+      ],
+      [
+       1,
+       2
+      ]
+     ],
+     "total": 2,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      63,
+      64
+     ]
+    },
+    {
+     "name": "task2_double_pnp1",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       0
+      ],
+      [
+       0,
+       2
+      ]
+     ],
+     "total": 2,
+     "success": [
+      false,
+      true
+     ],
+     "steps": [
+      500,
+      243
+     ]
+    },
+    {
+     "name": "task3_double_pnp2",
+     "episode": 1,
+     "parts": [
+      [
+       0,
+       2
+      ],
+      [
+       0,
+       2
+      ]
+     ],
+     "total": 2,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      162,
+      186
+     ]
+    },
+    {
+     "name": "task4_swap",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       0
+      ],
+      [
+       0,
+       0
+      ]
+     ],
+     "total": 2,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      500,
+      500
+     ]
+    },
+    {
+     "name": "task5_stack",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 2,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      500,
+      500
+     ]
+    }
+   ]
+  },
+  "cube_double_noisy": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning_11/cube_double_noisy/oct-20261222T161342Z-913680dc/snapshot-250000.msgpack",
+    "step": 250000,
+    "chunk": 5,
+    "variant": "raw:1:5",
+    "success": 0.1,
+    "tasks": [
+     0.24,
+     0.06,
+     0.0,
+     0.12,
+     0.08
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "runs/best/cube_double_noisy/checkpoint.msgpack",
+    "step": 100000,
+    "chunk": 5,
+    "variant": "raw+sample:1:5",
+    "success": 0.352,
+    "tasks": [
+     0.7,
+     0.34,
+     0.26,
+     0.2,
+     0.26
+    ],
+    "rate_seed": 12345
+   },
+   "tasks": [
+    {
+     "name": "task1_single_pnp",
+     "episode": 0,
+     "parts": [
+      [
+       1,
+       0
+      ],
+      [
+       1,
+       2
+      ]
+     ],
+     "total": 2,
+     "success": [
+      false,
+      true
+     ],
+     "steps": [
+      500,
+      119
+     ]
+    },
+    {
+     "name": "task2_double_pnp1",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       0
+      ],
+      [
+       0,
+       2
+      ]
+     ],
+     "total": 2,
+     "success": [
+      false,
+      true
+     ],
+     "steps": [
+      500,
+      308
+     ]
+    },
+    {
+     "name": "task3_double_pnp2",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       0
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 2,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      500,
+      500
+     ]
+    },
+    {
+     "name": "task4_swap",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       0
+      ],
+      [
+       0,
+       0
+      ]
+     ],
+     "total": 2,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      500,
+      500
+     ]
+    },
+    {
+     "name": "task5_stack",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       0
+      ],
+      [
+       0,
+       2
+      ]
+     ],
+     "total": 2,
+     "success": [
+      false,
+      true
+     ],
+     "steps": [
+      500,
+      232
+     ]
+    }
+   ]
+  },
+  "puzzle_3x3_play": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning_11/puzzle_3x3_play/baseline-20261222T151710Z-2aef2b3b/sessions/resume-20261222T161527Z-6ccff1c0/snapshot-200000.msgpack",
+    "step": 200000,
+    "chunk": 5,
+    "variant": "raw:8:5",
+    "success": 0.41600000000000004,
+    "tasks": [
+     0.74,
+     0.4,
+     0.4,
+     0.26,
+     0.28
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/latent_reference/puzzle_3x3_play-20261225T144619Z-ab3c60b5/snapshot-300000.msgpack",
+    "step": 300000,
+    "chunk": 5,
+    "variant": "raw:8:5",
+    "success": 0.8480000000000001,
+    "tasks": [
+     0.98,
+     0.84,
+     0.82,
+     0.76,
+     0.84
+    ],
+    "rate_seed": 4242
+   },
+   "tasks": [
+    {
+     "name": "task1",
+     "episode": 0,
+     "parts": [
+      [
+       3,
+       9
+      ],
+      [
+       3,
+       9
+      ]
+     ],
+     "total": 9,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      50,
+      47
+     ]
+    },
+    {
+     "name": "task2",
+     "episode": 0,
+     "parts": [
+      [
+       8,
+       9
+      ],
+      [
+       8,
+       9
+      ]
+     ],
+     "total": 9,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      286,
+      146
+     ]
+    },
+    {
+     "name": "task3",
+     "episode": 2,
+     "parts": [
+      [
+       1,
+       8
+      ],
+      [
+       1,
+       9
+      ]
+     ],
+     "total": 9,
+     "success": [
+      false,
+      true
+     ],
+     "steps": [
+      500,
+      261
+     ]
+    },
+    {
+     "name": "task4",
+     "episode": 0,
+     "parts": [
+      [
+       4,
+       9
+      ],
+      [
+       4,
+       9
+      ]
+     ],
+     "total": 9,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      406,
+      258
+     ]
+    },
+    {
+     "name": "task5",
+     "episode": 0,
+     "parts": [
+      [
+       6,
+       5
+      ],
+      [
+       6,
+       9
+      ]
+     ],
+     "total": 9,
+     "success": [
+      false,
+      true
+     ],
+     "steps": [
+      500,
+      236
+     ]
+    }
+   ]
+  },
+  "puzzle_3x3_noisy": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/puzzle_3x3_noisy/snapshot-850000.msgpack",
+    "step": 850000,
+    "chunk": 5,
+    "variant": "raw+sample:1:5",
+    "success": 0.9199999999999999,
+    "tasks": [
+     1.0,
+     1.0,
+     0.88,
+     0.8,
+     0.92
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "runs/best/puzzle_3x3_noisy/checkpoint.msgpack",
+    "step": 320000,
+    "chunk": 5,
+    "variant": "raw+sample:1:5",
+    "success": 1.0,
+    "tasks": [
+     1.0,
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "rate_seed": 12345
+   },
+   "tasks": [
+    {
+     "name": "task1",
+     "episode": 0,
+     "parts": [
+      [
+       3,
+       9
+      ],
+      [
+       3,
+       9
+      ]
+     ],
+     "total": 9,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      102,
+      49
+     ]
+    },
+    {
+     "name": "task2",
+     "episode": 0,
+     "parts": [
+      [
+       8,
+       9
+      ],
+      [
+       8,
+       9
+      ]
+     ],
+     "total": 9,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      103,
+      83
+     ]
+    },
+    {
+     "name": "task3",
+     "episode": 0,
+     "parts": [
+      [
+       1,
+       9
+      ],
+      [
+       1,
+       9
+      ]
+     ],
+     "total": 9,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      251,
+      183
+     ]
+    },
+    {
+     "name": "task4",
+     "episode": 0,
+     "parts": [
+      [
+       4,
+       9
+      ],
+      [
+       4,
+       9
+      ]
+     ],
+     "total": 9,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      307,
+      263
+     ]
+    },
+    {
+     "name": "task5",
+     "episode": 0,
+     "parts": [
+      [
+       6,
+       9
+      ],
+      [
+       6,
+       9
+      ]
+     ],
+     "total": 9,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      256,
+      101
+     ]
+    }
+   ]
+  },
+  "puzzle_4x4_play": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/puzzle_4x4_play/snapshot-300000.msgpack",
+    "step": 300000,
+    "chunk": 5,
+    "variant": "raw:8:5",
+    "success": 0.8,
+    "tasks": [
+     0.88,
+     0.52,
+     0.86,
+     0.88,
+     0.86
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "runs/best/puzzle_4x4_play/checkpoint.msgpack",
+    "step": 650000,
+    "chunk": 5,
+    "variant": "raw:8:5",
+    "success": 0.768,
+    "tasks": [
+     0.9,
+     0.46,
+     0.9,
+     0.78,
+     0.8
+    ],
+    "rate_seed": 12345
+   },
+   "tasks": [
+    {
+     "name": "task1",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       16
+      ],
+      [
+       0,
+       16
+      ]
+     ],
+     "total": 16,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      186,
+      154
+     ]
+    },
+    {
+     "name": "task2",
+     "episode": 0,
+     "parts": [
+      [
+       12,
+       10
+      ],
+      [
+       12,
+       13
+      ]
+     ],
+     "total": 16,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      500,
+      500
+     ]
+    },
+    {
+     "name": "task3",
+     "episode": 1,
+     "parts": [
+      [
+       6,
+       16
+      ],
+      [
+       6,
+       16
+      ]
+     ],
+     "total": 16,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      218,
+      206
+     ]
+    },
+    {
+     "name": "task4",
+     "episode": 0,
+     "parts": [
+      [
+       8,
+       16
+      ],
+      [
+       8,
+       16
+      ]
+     ],
+     "total": 16,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      171,
+      155
+     ]
+    },
+    {
+     "name": "task5",
+     "episode": 1,
+     "parts": [
+      [
+       11,
+       16
+      ],
+      [
+       11,
+       16
+      ]
+     ],
+     "total": 16,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      300,
+      320
+     ]
+    }
+   ]
+  },
+  "puzzle_4x4_noisy": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/puzzle_4x4_noisy/snapshot-150000.msgpack",
+    "step": 150000,
+    "chunk": 5,
+    "variant": "raw:8:5",
+    "success": 0.712,
+    "tasks": [
+     0.9,
+     0.52,
+     0.74,
+     0.76,
+     0.64
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "runs/best/puzzle_4x4_noisy/checkpoint.msgpack",
+    "step": 200000,
+    "chunk": 5,
+    "variant": "raw:8:5",
+    "success": 0.736,
+    "tasks": [
+     0.86,
+     0.4,
+     0.98,
+     0.84,
+     0.6
+    ],
+    "rate_seed": 12345
+   },
+   "tasks": [
+    {
+     "name": "task1",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       16
+      ],
+      [
+       0,
+       16
+      ]
+     ],
+     "total": 16,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      258,
+      124
+     ]
+    },
+    {
+     "name": "task2",
+     "episode": 0,
+     "parts": [
+      [
+       12,
+       16
+      ],
+      [
+       12,
+       16
+      ]
+     ],
+     "total": 16,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      443,
+      201
+     ]
+    },
+    {
+     "name": "task3",
+     "episode": 0,
+     "parts": [
+      [
+       6,
+       16
+      ],
+      [
+       6,
+       16
+      ]
+     ],
+     "total": 16,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      182,
+      226
+     ]
+    },
+    {
+     "name": "task4",
+     "episode": 1,
+     "parts": [
+      [
+       8,
+       16
+      ],
+      [
+       8,
+       16
+      ]
+     ],
+     "total": 16,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      263,
+      273
+     ]
+    },
+    {
+     "name": "task5",
+     "episode": 0,
+     "parts": [
+      [
+       11,
+       16
+      ],
+      [
+       11,
+       16
+      ]
+     ],
+     "total": 16,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      264,
+      254
+     ]
+    }
+   ]
+  },
+  "scene_play": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning_11/scene_play/double-20261222T161808Z-afeec583/snapshot-100000.msgpack",
+    "step": 100000,
+    "chunk": 5,
+    "variant": "raw+sample:1:5",
+    "success": 0.364,
+    "tasks": [
+     0.8,
+     0.36,
+     0.54,
+     0.08,
+     0.04
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "runs/best/scene_play/checkpoint.msgpack",
+    "step": 300000,
+    "chunk": 5,
+    "variant": "raw+sample:1:5",
+    "success": 0.632,
+    "tasks": [
+     0.98,
+     0.8,
+     0.64,
+     0.72,
+     0.02
+    ],
+    "rate_seed": 12345
+   },
+   "tasks": [
+    {
+     "name": "task1_open",
+     "episode": 0,
+     "parts": [
+      [
+       3,
+       5
+      ],
+      [
+       3,
+       5
+      ]
+     ],
+     "total": 5,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      466,
+      59
+     ]
+    },
+    {
+     "name": "task2_unlock_and_lock",
+     "episode": 0,
+     "parts": [
+      [
+       3,
+       3
+      ],
+      [
+       3,
+       5
+      ]
+     ],
+     "total": 5,
+     "success": [
+      false,
+      true
+     ],
+     "steps": [
+      750,
+      195
+     ]
+    },
+    {
+     "name": "task3_rearrange_medium",
+     "episode": 0,
+     "parts": [
+      [
+       1,
+       5
+      ],
+      [
+       1,
+       5
+      ]
+     ],
+     "total": 5,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      326,
+      195
+     ]
+    },
+    {
+     "name": "task4_put_in_drawer",
+     "episode": 0,
+     "parts": [
+      [
+       3,
+       4
+      ],
+      [
+       3,
+       3
+      ]
+     ],
+     "total": 5,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      750,
+      750
+     ]
+    },
+    {
+     "name": "task5_rearrange_hard",
+     "episode": 0,
+     "parts": [
+      [
+       3,
+       4
+      ],
+      [
+       3,
+       3
+      ]
+     ],
+     "total": 5,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      750,
+      750
+     ]
+    }
+   ]
+  },
+  "scene_noisy": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning_11/scene_noisy/oct-20261222T181657Z-a479fc55/sessions/resume-20261223T013101Z-a86fd5d5/snapshot-350000.msgpack",
+    "step": 350000,
+    "chunk": 5,
+    "variant": "raw+sample:1:5",
+    "success": 0.20800000000000002,
+    "tasks": [
+     0.8,
+     0.04,
+     0.2,
+     0.0,
+     0.0
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "runs/best/scene_noisy/checkpoint.msgpack",
+    "step": 200000,
+    "chunk": 5,
+    "variant": "raw+sample:1:5",
+    "success": 0.472,
+    "tasks": [
+     1.0,
+     0.46,
+     0.8,
+     0.1,
+     0.0
+    ],
+    "rate_seed": 12345
+   },
+   "tasks": [
+    {
+     "name": "task1_open",
+     "episode": 1,
+     "parts": [
+      [
+       3,
+       5
+      ],
+      [
+       3,
+       5
+      ]
+     ],
+     "total": 5,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      244,
+      105
+     ]
+    },
+    {
+     "name": "task2_unlock_and_lock",
+     "episode": 0,
+     "parts": [
+      [
+       3,
+       3
+      ],
+      [
+       3,
+       5
+      ]
+     ],
+     "total": 5,
+     "success": [
+      false,
+      true
+     ],
+     "steps": [
+      750,
+      252
+     ]
+    },
+    {
+     "name": "task3_rearrange_medium",
+     "episode": 0,
+     "parts": [
+      [
+       1,
+       2
+      ],
+      [
+       1,
+       5
+      ]
+     ],
+     "total": 5,
+     "success": [
+      false,
+      true
+     ],
+     "steps": [
+      750,
+      132
+     ]
+    },
+    {
+     "name": "task4_put_in_drawer",
+     "episode": 0,
+     "parts": [
+      [
+       3,
+       4
+      ],
+      [
+       3,
+       3
+      ]
+     ],
+     "total": 5,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      750,
+      750
+     ]
+    },
+    {
+     "name": "task5_rearrange_hard",
+     "episode": 0,
+     "parts": [
+      [
+       3,
+       3
+      ],
+      [
+       3,
+       3
+      ]
+     ],
+     "total": 5,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      750,
+      750
+     ]
+    }
+   ]
+  },
+  "cube_triple_play": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/cube_triple_play/snapshot-400000.msgpack",
+    "step": 400000,
+    "chunk": 5,
+    "variant": "raw+sample:1:5",
+    "success": 0.13999999999999999,
+    "tasks": [
+     0.58,
+     0.06,
+     0.06,
+     0.0,
+     0.0
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "runs/best/cube_triple_play/checkpoint.msgpack",
+    "step": 800000,
+    "chunk": 5,
+    "variant": "raw+sample:1:5",
+    "success": 0.272,
+    "tasks": [
+     0.68,
+     0.38,
+     0.24,
+     0.0,
+     0.06
+    ],
+    "rate_seed": 12345
+   },
+   "tasks": [
+    {
+     "name": "task1_single_pnp",
+     "episode": 0,
+     "parts": [
+      [
+       2,
+       1
+      ],
+      [
+       2,
+       3
+      ]
+     ],
+     "total": 3,
+     "success": [
+      false,
+      true
+     ],
+     "steps": [
+      1000,
+      271
+     ]
+    },
+    {
+     "name": "task2_triple_pnp",
+     "episode": 1,
+     "parts": [
+      [
+       0,
+       0
+      ],
+      [
+       0,
+       2
+      ]
+     ],
+     "total": 3,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      1000,
+      1000
+     ]
+    },
+    {
+     "name": "task3_pnp_from_stack",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       2
+      ]
+     ],
+     "total": 3,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      1000,
+      1000
+     ]
+    },
+    {
+     "name": "task4_cycle",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       1
+      ],
+      [
+       0,
+       2
+      ]
+     ],
+     "total": 3,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      1000,
+      1000
+     ]
+    },
+    {
+     "name": "task5_stack",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       0
+      ],
+      [
+       0,
+       1
+      ]
+     ],
+     "total": 3,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      1000,
+      1000
+     ]
+    }
+   ]
+  },
+  "puzzle_4x6_play": {
+   "action": {
+    "checkpoint": "/tmp2/hehe/CRAFT/runs/cvae_action_tuning/puzzle_4x6_play/snapshot-500000.msgpack",
+    "step": 500000,
+    "chunk": 5,
+    "variant": "raw:8:5",
+    "success": 0.26399999999999996,
+    "tasks": [
+     0.74,
+     0.58,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rate_seed": 777
+   },
+   "latent": {
+    "checkpoint": "runs/best/puzzle_4x6_play/checkpoint.msgpack",
+    "step": 400000,
+    "chunk": 5,
+    "variant": "raw:8:5",
+    "success": 0.296,
+    "tasks": [
+     0.76,
+     0.72,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rate_seed": 12345
+   },
+   "tasks": [
+    {
+     "name": "task1",
+     "episode": 0,
+     "parts": [
+      [
+       10,
+       24
+      ],
+      [
+       10,
+       24
+      ]
+     ],
+     "total": 24,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      177,
+      374
+     ]
+    },
+    {
+     "name": "task2",
+     "episode": 0,
+     "parts": [
+      [
+       0,
+       24
+      ],
+      [
+       0,
+       24
+      ]
+     ],
+     "total": 24,
+     "success": [
+      true,
+      true
+     ],
+     "steps": [
+      593,
+      332
+     ]
+    },
+    {
+     "name": "task3",
+     "episode": 0,
+     "parts": [
+      [
+       6,
+       10
+      ],
+      [
+       6,
+       23
+      ]
+     ],
+     "total": 24,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      1000,
+      1000
+     ]
+    },
+    {
+     "name": "task4",
+     "episode": 0,
+     "parts": [
+      [
+       12,
+       18
+      ],
+      [
+       12,
+       20
+      ]
+     ],
+     "total": 24,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      1000,
+      1000
+     ]
+    },
+    {
+     "name": "task5",
+     "episode": 0,
+     "parts": [
+      [
+       12,
+       21
+      ],
+      [
+       12,
+       21
+      ]
+     ],
+     "total": 24,
+     "success": [
+      false,
+      false
+     ],
+     "steps": [
+      1000,
+      1000
+     ]
+    }
+   ]
+  }
+ },
+ "hero": {
+  "cube_double": {
+   "checkpoint": "runs/best/cube_double_play",
+   "task": 2,
+   "episode": 0,
+   "tried": 1,
+   "success": true,
+   "steps": 243
+  },
+  "cube_single": {
+   "checkpoint": "runs/best/cube_single_play",
+   "task": 2,
+   "episode": 0,
+   "tried": 1,
+   "success": true,
+   "steps": 60
+  },
+  "puzzle_4x4": {
+   "checkpoint": "runs/best/puzzle_4x4_play",
+   "task": 4,
+   "episode": 0,
+   "tried": 1,
+   "success": true,
+   "steps": 155
+  },
+  "scene": {
+   "checkpoint": "runs/best/scene_play",
+   "task": 1,
+   "episode": 0,
+   "tried": 1,
+   "success": true,
+   "steps": 59
+  }
+ }
+}
