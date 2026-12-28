@@ -16,7 +16,7 @@
   <p class="authors"><span>Jie-Yuan Cheng<sup>1</sup>,</span> <span>Si-Xian Hsu<sup>2</sup>,</span> <span>Wen-Ai Ho<sup>2</sup>,</span> <span>Yi-An Wang<sup>1</sup>,</span> <span>Yu-Hung Cheng<sup>1</sup></span></p>
   <p class="affil"><sup>1</sup>Computer Science and Information Engineering, <sup>2</sup>Electrical Engineering, National Taiwan University<br>Authors are listed alphabetically by given name.</p>
   <div class="resources"><a href="https://github.com/gaga999/CRAFT">Code</a> <a href="https://github.com/gaga999/CRAFT/blob/main/poster/poster.pdf">Poster</a> <span>Report (coming soon)</span></div>
-  <nav class="links" aria-label="On this page"><a href="#method">Method</a><a href="#compare">Compare actors</a><a href="#results">Results</a><a href="#data">Data</a></nav>
+  <nav class="links" aria-label="On this page"><a href="#background">Background</a><a href="#method">Method</a><a href="#compare">Compare actors</a><a href="#results">Key findings</a><a href="#data">Complete results</a></nav>
   <p class="tldr"><strong>In short:</strong> contrastive RL can learn a good critic from action chunks, but turning it into a good policy is hard. We let the actor <strong>generate chunks in the critic’s own latent space</strong>, and success rises on most tasks.</p>
   <figure class="duel featured">
     <h2>Puzzle 3×3 Play</h2>
@@ -25,9 +25,9 @@
     <figcaption class="duel-foot"><img src="static/videos/pairs/puzzle_3x3_play_5_goal.jpg" alt="Target button pattern" width="90" height="90"><div><strong>Same starting board, same goal</strong>Watch how each press changes the board. In this episode (3× speed), Action ends with 5 of 9 buttons correct. Latent matches all 9. Across the five tasks, success averages <b>41.6% for Action</b> and <b>84.8% for Latent</b>.</div></figcaption>
   </figure>
   <div class="stats">
-    <div><b>54.0%</b><span>mean success over 16 datasets, against 42.4% for Action, which outputs actions directly</span></div>
-    <div><b>15 of 16</b><span>datasets where Latent is best among the four methods we compare</span></div>
-    <div><b>+13.0 points</b><span>over Action when generating 25 actions and replanning every 5</span></div>
+    <div><b>Latent beats all 3 baselines on 15/16 datasets</b><span>Latent averages 54.0% success, ahead of Action (42.4%), CRL+AC (33.9%), and CRL (26.7%).</span></div>
+    <div><b>2× the success rate on 25-step chunks</b><span>When both policies execute all 25 actions before replanning, Latent succeeds 31.4% of the time and Action 15.7%.</span></div>
+    <div><b>Latent actors make more goal-directed decisions</b><span>On Puzzle 3×3 Play, Action improves from 41.6% to 72.8% when told which button to press. Latent reaches 84.8% choosing the button itself.</span></div>
   </div>
   <div class="clips">
     <figure><div class="shot"><video src="static/videos/cube_single.mp4" poster="static/images/cube_single_start.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Cube Single"></video><div class="goal"><img src="static/images/cube_single_goal.jpg" alt="Goal state"><b>Goal</b></div><button type="button" class="toggle" aria-label="Pause video: Cube Single">❚❚</button></div>
@@ -43,9 +43,11 @@
 </header>
 <main>
 <section id="background">
-  <h2>Background: contrastive RL in one minute</h2>
-  <p><strong>The setting.</strong> A robot gets a goal, such as where each cube should end up. It learns only from recorded trajectories, with no rewards and no new practice. This is offline goal-conditioned RL.</p>
-  <p><strong>The idea.</strong> Contrastive RL (CRL) turns “will this action reach the goal?” into a matching game. States that came later in the same trajectory are true matches. States from other trajectories are false ones.</p>
+  <h2>Why generate actions in a CRL latent space?</h2>
+  <ul class="plain">
+    <li><strong>The task.</strong> A robot learns from recorded trajectories to choose a sequence of actions that reaches a given goal.</li>
+    <li><strong>What CRL learns.</strong> Contrastive RL trains the critic to match each state and action sequence to goals reached later in the same trajectory.</li>
+  </ul>
   <div class="chart panels diagram"><svg viewBox="0 0 480 210" role="img" aria-label="A recorded trajectory gives a positive goal from its own future. Other trajectories give negative goals.">
 <path d="M30 70C110 20 190 110 270 62S400 40 450 66" fill="none" stroke="#8a94a3" stroke-width="2"/><path d="M30 165C120 200 200 120 290 160S410 180 450 150" fill="none" stroke="#c3cad4" stroke-width="2"/>
 <circle cx="105" cy="55.7" r="8" fill="#2d4f89"/><path d="M105 55.7L115 57.2L125 59.2L135 61.5L145 64.0L155 66.5L165 69.0" fill="none" stroke="#2d4f89" stroke-width="6" stroke-linecap="round"/><circle cx="345" cy="35.6" r="8" fill="#1c7a45"/><circle cx="250" cy="149.3" r="8" fill="#b3372f"/>
@@ -53,8 +55,10 @@
 <rect x="20" y="10" width="440" height="175" rx="10" fill="#f3f6fa"/><circle cx="200" cy="95" r="9" fill="#2d4f89"/><circle cx="300" cy="62" r="9" fill="#1c7a45"/><circle cx="100" cy="150" r="9" fill="#b3372f"/><circle cx="370" cy="155" r="9" fill="#b3372f"/>
 <path d="M214 90L284 67" stroke="#1c7a45" stroke-width="3"/><path d="M190 101L112 143M213 101L356 150" stroke="#b3372f" stroke-width="2" stroke-dasharray="5 5"/>
 <text x="150" y="78">φ(s, a)</text><text x="315" y="58">ψ(g⁺)</text><text x="62" y="174">ψ(g⁻)</text><text x="385" y="150">ψ(g⁻)</text><text class="m" x="222" y="56">pull</text><text class="m" x="290" y="118">push</text><text class="m" x="20" y="205">Similarity φ(s, a) · ψ(g) is the critic’s score</text></svg></div>
-  <p><strong>The result.</strong> The critic scores high when an action makes a goal more likely to be reached. An actor then learns to output actions with high scores while staying close to the data.</p>
-  <p><strong>Action chunks.</strong> Scoring several actions at once shows the critic more of what happens next. The actor must then output all of them, and that is the step we improve.</p>
+  <ul class="plain">
+    <li><strong>Why use these features?</strong> CRL trains the critic to distinguish action sequences by the goals they make more likely. By choosing a latent in that space, the actor can use those same distinctions to select actions for a given goal.</li>
+    <li><strong>How the actor uses them.</strong> We train a latent <em>z</em> both to help the critic score goals and to let a decoder reconstruct the actions. The actor chooses <em>z</em> for the desired goal, and the decoder produces the action sequence.</li>
+  </ul>
   <details><summary>Show the math</summary>
     <p>The critic compares two learned embeddings, one for the state and action chunk and one for the goal:</p>
     <p class="eq">f(s, a<sub>1:H</sub>, g) = φ(s, a<sub>1:H</sub>) · ψ(g)</p>
@@ -70,9 +74,17 @@
 
 <section id="method">
   <h2>Act in the space the critic already understands</h2>
-  <div class="split">
-    <div><h3>Usual approach: Action</h3><div class="flow"><i>state, goal</i>→<i>actor</i>→<i>action chunk</i></div><p>The actor searches the full action space. The critic only scores the result.</p></div>
-    <div><h3>Ours: Latent</h3><div class="flow"><i>state, goal</i>→<i>actor</i>→<i class="key">critic’s latent z</i>→<i>decoder</i>→<i>action chunk</i></div><p>The actor picks a point in the critic’s space. A decoder turns it into actions.</p></div>
+  <div class="actor-paths">
+    <div class="actor-path">
+      <h3>Action <small>Usual approach</small></h3>
+      <ol class="flow" aria-label="Action pipeline"><li>State, goal</li><li>Actor</li><li>Action chunk</li></ol>
+      <p>The actor searches the full action space. The critic only scores the result.</p>
+    </div>
+    <div class="actor-path latent-path">
+      <h3>Latent <small>Ours</small></h3>
+      <ol class="flow" aria-label="Latent pipeline"><li>State, goal</li><li>Actor</li><li class="key">Critic’s latent <em>z</em></li><li>Decoder</li><li>Action chunk</li></ol>
+      <p>The actor picks a point in the critic’s space. A decoder turns it into actions.</p>
+    </div>
   </div>
   <ol class="steps">
     <li><h3>Learn the space</h3>Encode state and action chunk into <em>z</em>, which must predict future goals and rebuild the actions.</li>
@@ -118,8 +130,8 @@
       <table><thead><tr><th>Actions generated</th><th>Action</th><th>Latent</th></tr></thead><tbody><tr><td>5</td><td>54.6</td><td><strong>73.3</strong></td></tr><tr><td>10</td><td>61.1</td><td><strong>75.8</strong></td></tr><tr><td>25</td><td>48.4</td><td><strong>61.4</strong></td></tr></tbody></table></div>
   </div>
   <p class="note">Left: the critic picks the best of 8 candidates, as in the main results. Action’s 41.6% is the main result, and the other scores use seed 4242. Middle: 16 datasets, all with the KL targets chosen for Latent. Tuning them for Action gives the 42.4% above. Latent also had later tuning of other settings on some datasets. Right: eight datasets, without Puzzle 4×4.</p>
-  <h3 class="sub" id="actor-bc">Actor output and behavior cloning target</h3>
-  <p>Each row fixes what the actor produces. Each column fixes what it learns to imitate: a recorded action chunk or its encoded latent. With a latent output, changing the target from actions to latents raises success from 40.0% to 78.4%. With an action output, the same change lowers success from 41.6% to 30.0%.</p>
+  <h3 class="sub" id="actor-bc">Success improves only when both the actor output and cloning target are latent</h3>
+  <p>In this ablation, success rises from 41.6% to 78.4% when the actor outputs a latent and learns to imitate the encoded action chunk during behavior cloning. Changing only the output gives 40.0%. Changing only the cloning target gives 30.0%.</p>
   <div class="scroll" tabindex="0" role="region" aria-labelledby="actor-bc"><table><caption>Success rate (%) by actor output and cloning target</caption><thead><tr><th scope="col">Actor output</th><th scope="col">BC target (Action)</th><th scope="col">BC target (Latent)</th></tr></thead><tbody><tr><th scope="row">Action</th><td>41.6</td><td>30.0</td></tr><tr><th scope="row">Latent</th><td>40.0</td><td><strong>78.4</strong></td></tr></tbody></table></div>
 </section>
 
@@ -170,7 +182,7 @@ uv run --extra cuda python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
 </section>
 
 <section id="data">
-  <h2>Complete data</h2>
+  <h2>Complete results</h2>
   <p>Every table behind this page. H is the number of actions generated and h the number executed before replanning.</p>
   <details><summary>Latent vs best published method: all 18 datasets</summary>
     <p>Latent beats the best published method on 15 of 18 datasets.</p><div class="scroll" tabindex="0" role="region" aria-label="Best Latent checkpoints"><table class=""><thead><tr><th>Success (%) ↑</th><th>Best published</th><th>Latent (ours)</th><th>Task 1</th><th>Task 2</th><th>Task 3</th><th>Task 4</th><th>Task 5</th></tr></thead><tbody><tr><td>Cube Single Play</td><td>81.0</td><td><strong>95.2</strong></td><td>96</td><td>96</td><td>94</td><td>98</td><td>92</td></tr><tr><td>Cube Single Noisy</td><td>99.0</td><td><strong>99.2</strong></td><td>100</td><td>100</td><td>98</td><td>98</td><td>100</td></tr><tr><td>Cube Double Play</td><td>40.0</td><td><strong>61.2</strong></td><td>88</td><td>68</td><td>76</td><td>20</td><td>54</td></tr><tr><td>Cube Double Noisy</td><td>25.0</td><td><strong>35.2</strong></td><td>70</td><td>34</td><td>26</td><td>20</td><td>26</td></tr><tr><td>Cube Triple Play</td><td>12.0</td><td><strong>27.2</strong></td><td>68</td><td>38</td><td>24</td><td>0</td><td>6</td></tr><tr><td>Cube Triple Noisy</td><td><strong>9.0</strong></td><td>3.2</td><td>16</td><td>0</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Cube Quadruple Play</td><td>0.0</td><td>0.0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Cube Quadruple Noisy</td><td>0.0</td><td>0.0</td><td>0</td><td>0</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Puzzle 3×3 Play</td><td>95.0</td><td><strong>97.2</strong></td><td>100</td><td>98</td><td>100</td><td>88</td><td>100</td></tr><tr><td>Puzzle 3×3 Noisy</td><td>94.0</td><td><strong>100.0</strong></td><td>100</td><td>100</td><td>100</td><td>100</td><td>100</td></tr><tr><td>Puzzle 4×4 Play</td><td>62.0</td><td><strong>76.8</strong></td><td>90</td><td>46</td><td>90</td><td>78</td><td>80</td></tr><tr><td>Puzzle 4×4 Noisy</td><td>42.0</td><td><strong>73.6</strong></td><td>86</td><td>40</td><td>98</td><td>84</td><td>60</td></tr><tr><td>Puzzle 4×5 Play</td><td>19.0</td><td><strong>20.0</strong></td><td>100</td><td>0</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Puzzle 4×5 Noisy</td><td>19.0</td><td><strong>20.0</strong></td><td>100</td><td>0</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Puzzle 4×6 Play</td><td>16.0</td><td><strong>29.6</strong></td><td>76</td><td>72</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Puzzle 4×6 Noisy</td><td>18.0</td><td><strong>27.2</strong></td><td>54</td><td>82</td><td>0</td><td>0</td><td>0</td></tr><tr><td>Scene Play</td><td>54.0</td><td><strong>63.2</strong></td><td>98</td><td>80</td><td>64</td><td>72</td><td>2</td></tr><tr><td>Scene Noisy</td><td>30.0</td><td><strong>47.2</strong></td><td>100</td><td>46</td><td>80</td><td>10</td><td>0</td></tr></tbody></table></div><p class="note">250 episodes per dataset, 50 per task. These scores use the seed that selected checkpoints, so they are slightly optimistic. They are the main results too, except on Puzzle 3×3 Play, where the main results use an earlier model (84.8%). Best published is the highest score in Table 1 of <a href="https://arxiv.org/abs/2608.30640">Korniak et al., 2026</a>. On Puzzle 4×5 the margin is within sampling noise.</p>
@@ -222,6 +234,6 @@ uv run --extra cuda python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
 <footer class="affil">Final project for Robot Perception and Learning, National Taiwan University, 2026.</footer>
 <div id="tip" role="status"></div>
 <script src="static/pairs.js"></script>
-<script src="static/charts.js"></script>
+<script src="static/charts.js?v=aligned-tasks"></script>
 </body>
 </html>

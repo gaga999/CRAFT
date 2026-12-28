@@ -24,22 +24,28 @@ const svg = (w, h, label, body) => `<svg viewBox="0 0 ${w} ${h}" role="group" ar
 const mark = (tip, body) => `<g data-tip="${tip}" tabindex="0" role="img" aria-label="${tip}">${body}</g>`;
 
 function dotPanel(title, offset, from) {
-  const x = v => 92 + v * 3.7, rows = Object.entries(RESULTS);
-  let s = `<text class="t" x="92" y="14">${title}</text>`;
-  for (const v of [0, 25, 50, 75, 100])
-    s += `<path d="M${x(v)} 26V${34 + rows.length * 33}" stroke="#e4e9f0"/><text class="m" x="${x(v)}" y="${52 + rows.length * 33}" text-anchor="middle">${v}${v === 100 ? "%" : ""}</text>`;
-  rows.forEach(([name, r], i) => {
-    const y = 46 + i * 33, values = METHODS.map((_, k) => r[2 * k + offset]);
-    s += `<text x="0" y="${y + 4}">${name}</text><path d="M${x(Math.min(...values.slice(from)))} ${y}H${x(Math.max(...values.slice(from)))}" stroke="#dbe2ec" stroke-width="2"/>`;
-    // Exact ties are stacked vertically so that no method is hidden.
-    values.forEach((v, k) => {
-      if (k < from) return;
-      const tied = values.map((w, j) => [w, j]).filter(([w, j]) => j >= from && Math.abs(w - v) < 0.05).map(([, j]) => j);
-      const dy = (tied.indexOf(k) - (tied.length - 1) / 2) * 11;
-      s += mark(`${name} ${title}, ${METHODS[k][0]}: ${f1(v)}%`, `<circle cx="${x(v)}" cy="${y + dy}" r="12" fill="transparent"/><circle cx="${x(v)}" cy="${y + dy}" r="${k === 3 ? 7 : 5.5}" fill="${METHODS[k][1]}" stroke="#fff" stroke-width="1.5"/>`);
+  const rows = Object.entries(RESULTS);
+  const step = 432 / rows.length;
+  const y = rate => 290 - rate * 2.5;
+  let s = `<text class="t" x="42" y="15">${title}</text><text class="m" x="474" y="15" text-anchor="end">Success rate</text>`;
+  for (const rate of [0, 25, 50, 75, 100]) {
+    s += `<path d="M42 ${y(rate)}H474" stroke="#e4e9f0"/><text class="m" x="34" y="${y(rate) + 4}" text-anchor="end">${rate}%</text>`;
+  }
+  rows.forEach(([name, row], i) => {
+    const x = 42 + (i + 0.5) * step;
+    const [family, task] = name.split(" ");
+    s += `<text x="${x}" y="316" text-anchor="middle">${family}${task ? `<tspan x="${x}" dy="15">${task}</tspan>` : ""}</text>`;
+    const values = METHODS.slice(from).map((_, k) => row[2 * (from + k) + offset]);
+    s += `<path d="M${x} ${y(Math.min(...values))}V${y(Math.max(...values))}" stroke="#dbe2ec" stroke-width="2"/>`;
+    // Draw larger circles first so equal scores appear as concentric markers.
+    values.forEach((rate, k) => {
+      const [method, color] = METHODS[from + k];
+      const tiesAbove = values.slice(k + 1).filter(other => other === rate).length;
+      const radius = 5 + 3 * tiesAbove;
+      s += mark(`${name} ${title}, ${method}: ${f1(rate)}%`, `<circle cx="${x}" cy="${y(rate)}" r="${radius}" fill="${color}" stroke="#fff" stroke-width="1.25"/>`);
     });
   });
-  return svg(480, 60 + rows.length * 33, `Success rate by environment, ${title}`, s);
+  return svg(480, 340, `Success rate by task, ${title}`, s);
 }
 
 function barPanel(title, groups) {
