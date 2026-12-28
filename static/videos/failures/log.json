@@ -1,0 +1,63 @@
+{
+ "puzzle_4x6_noisy_3": {
+  "checkpoint": "runs/best/puzzle_4x6_noisy/checkpoint.msgpack",
+  "variant": "raw+sample:1:5",
+  "seed": 12345,
+  "task": 3,
+  "episode": 0,
+  "success": false,
+  "steps": 1000,
+  "start": {
+   "presses": 12,
+   "correct": 6
+  },
+  "end": {
+   "presses": 13,
+   "correct": 22
+  }
+ },
+ "cube_triple_noisy_1": {
+  "checkpoint": "runs/best/cube_triple_noisy/checkpoint.msgpack",
+  "variant": "raw:1:5",
+  "seed": 12345,
+  "task": 1,
+  "episode": 15,
+  "success": false,
+  "steps": 1000,
+  "start": {
+   "goal": [
+    0.0055,
+    0.0072,
+    0.1968
+   ],
+   "hand": [
+    0.3052,
+    0.3129,
+    0.3595
+   ],
+   "height": [
+    0.02,
+    0.02,
+    0.02
+   ]
+  },
+  "end": {
+   "goal": [
+    0.0055,
+    0.0072,
+    0.0561
+   ],
+   "hand": [
+    0.2294,
+    0.2067,
+    0.1476
+   ],
+   "height": [
+    0.02,
+    0.02,
+    0.02
+   ]
+  },
+  "clip": "first 300 of 1000 steps, 1.5x speed"
+ }
+}

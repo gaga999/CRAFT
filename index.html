@@ -8,7 +8,8 @@
 <meta property="og:title" content="Leveraging Critic Representations for Action Chunk Generation in Contrastive Reinforcement Learning">
 <meta property="og:image" content="https://gaga999.github.io/CRAFT/static/images/architecture.png">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%232d4f89'/><rect x='4' y='4' width='8' height='8' fill='white'/></svg>">
-<link rel="stylesheet" href="static/style.css">
+<link rel="stylesheet" href="static/katex/katex.min.css">
+<link rel="stylesheet" href="static/style.css?v=math">
 </head>
 <body>
 <header>
@@ -59,16 +60,33 @@
     <li><strong>Why use these features?</strong> CRL trains the critic to distinguish action sequences by the goals they make more likely. By choosing a latent in that space, the actor can use those same distinctions to select actions for a given goal.</li>
     <li><strong>How the actor uses them.</strong> We train a latent <em>z</em> both to help the critic score goals and to let a decoder reconstruct the actions. The actor chooses <em>z</em> for the desired goal, and the decoder produces the action sequence.</li>
   </ul>
-  <details><summary>Show the math</summary>
-    <p>The critic compares two learned embeddings, one for the state and action chunk and one for the goal:</p>
-    <p class="eq">f(s, a<sub>1:H</sub>, g) = φ(s, a<sub>1:H</sub>) · ψ(g)</p>
-    <p>For a batch of N pairs, goal g<sub>i</sub> is drawn from the future of (s<sub>i</sub>, a<sub>i</sub>), at a distance set by the discount γ. Every other goal in the batch is a negative. With σ the sigmoid, the critic minimizes</p>
-    <p class="eq">L<sub>CRL</sub> = −(1/N) Σ<sub>i</sub> [ log σ(f<sub>ii</sub>) + Σ<sub>j≠i</sub> log σ(−f<sub>ij</sub>) ]</p>
-    <p>At the optimum, the score measures how much the actions raise the chance of reaching g, up to a constant c:</p>
-    <p class="eq">f*(s, a, g) = log [ p(g | s, a) / p(g) ] + c</p>
-    <p>Since p(g) does not depend on the action, ranking actions by f ranks them by the discounted probability of reaching the goal. In our method, the encoder’s latent <em>z</em> feeds φ, and the actor is trained with</p>
-    <p class="eq">L<sub>actor</sub> = −f(s, D(s, z), g) / |f| + α · KL( π(z | s, g) ‖ p(z | s, g) ),&nbsp; z ~ π</p>
-    <p class="note">D is the decoder, p(z | s, g) the learned prior, and |f| the batch mean of the score’s size, treated as a constant. α adapts so that the KL stays near its target. Puzzle 3×3 averages the negatives instead of summing them.</p>
+  <details class="math"><summary>Show the math</summary>
+    <p>Notation: <span data-tex="s"></span> is a state, <span data-tex="g"></span> a goal and <span data-tex="A = a_{1:H}"></span> a chunk of <span data-tex="H"></span> actions. <span data-tex="\operatorname{sg}"></span> stops gradients.</p>
+    <ol>
+      <li><h3>Critic score</h3>
+        <p>The encoder <span data-tex="q_\theta(z \mid s, A)"></span> is a Gaussian with mean <span data-tex="\mu_\theta(s, A)"></span>. The critic compares that mean with the goal:</p>
+        <div class="eq" data-tex="f(s, A, g) = c\, \phi\big(s, \mu_\theta(s, A)\big)^{\!\top} \psi(g) + b"></div>
+        <p class="note"><span data-tex="c"></span> is a scale and <span data-tex="b"></span> a learned bias. With cosine similarity, <span data-tex="\phi"></span> and <span data-tex="\psi"></span> have unit length and <span data-tex="c"></span> is learned. With dot-product similarity, <span data-tex="c = 1/\sqrt{d}"></span> for embedding size <span data-tex="d"></span>.</p></li>
+      <li><h3>Contrastive loss</h3>
+        <p>In a batch of <span data-tex="B"></span> pairs, <span data-tex="g_i"></span> is a state <span data-tex="k"></span> steps after <span data-tex="s_i"></span> in the same trajectory, with <span data-tex="k \sim \operatorname{Geom}(1-\gamma)"></span>, capped at the end of the trajectory. The other goals are negatives. With <span data-tex="f_{ij} = f(s_i, A_i, g_j)"></span> and <span data-tex="\sigma"></span> the sigmoid,</p>
+        <div class="eq" data-tex="\mathcal{L}_{\text{CRL}} = -\frac{1}{B} \sum_{i=1}^{B} \Big[ \log \sigma(f_{ii}) + \sum_{j \neq i} \log \sigma(-f_{ij}) \Big]"></div>
+        <p class="note">Puzzle 3×3 instead averages over the negatives and gives positives and negatives equal weight.</p></li>
+      <li><h3>What the critic learns</h3>
+        <p>At the optimum, the score compares how likely the goal is after these actions with how common it is overall:</p>
+        <div class="eq" data-tex="f^*(s, A, g) = \log \frac{p_\gamma(g \mid s, A)}{p(g)} - \log(B-1)"></div>
+        <p><span data-tex="p_\gamma(g \mid s, A)"></span> is the discounted chance of being at <span data-tex="g"></span> in the future, under the behavior in the data. Only this term depends on <span data-tex="A"></span>, so ranking chunks by <span data-tex="f^*"></span> ranks them by how likely they lead to the goal.</p></li>
+      <li><h3>Latent space and prior</h3>
+        <p>The encoder and critic train together with a decoder <span data-tex="D(s, z)"></span> that rebuilds the chunk from a sample <span data-tex="z \sim q_\theta"></span>. The prior <span data-tex="p_\rho(z \mid s, g)"></span> learns which latents the data contains, without changing the encoder:</p>
+        <div class="eq" data-tex="\mathcal{L}_{\text{rep}} = \mathcal{L}_{\text{CRL}} + \operatorname{MSE}\big(D(s, z), A\big) + \beta\, \mathrm{KL}\big(q_\theta \,\|\, \mathcal{N}(0, I)\big)"></div>
+        <div class="eq" data-tex="\mathcal{L}_{\text{prior}} = \mathrm{KL}\big(\operatorname{sg}(q_\theta) \,\|\, p_\rho\big)"></div></li>
+      <li><h3>Actor</h3>
+        <p>The actor <span data-tex="\pi_\omega(z \mid s, g)"></span> samples a latent <span data-tex="z"></span>. The decoder turns it into a chunk <span data-tex="\hat A = D(s, z)"></span>, which the critic scores. A KL penalty keeps it near the prior:</p>
+        <div class="eq" data-tex="\mathcal{L}_{\text{actor}} = -\frac{\mathbb{E}\big[\bar f(s, \hat A, g)\big]}{\operatorname{sg}\big(\mathbb{E}\,|\bar f(s, \hat A, g)|\big)} + \alpha\, \mathrm{KL}\big(\pi_\omega \,\|\, \operatorname{sg}(p_\rho)\big)"></div>
+        <p>The weight <span data-tex="\alpha"></span> rises when the KL is above its target and falls when it is below:</p>
+        <div class="eq" data-tex="\mathcal{L}_{\alpha} = \alpha \cdot \operatorname{sg}\big(\mathrm{KL}_{\text{target}} - \mathrm{KL}(\pi_\omega \,\|\, p_\rho)\big)"></div>
+        <p class="note"><span data-tex="\bar f = f - b"></span> leaves out the constant bias. Prior and actor goals are drawn uniformly from the rest of the trajectory, with extra nearby goals on some datasets. KL values are averaged over latent dimensions and the batch.</p></li>
+    </ol>
+    <p class="note">Some datasets add goal noise or a goal consistency loss, which are not shown here.</p>
   </details>
 </section>
 
@@ -136,11 +154,13 @@
 </section>
 
 <section id="limitations">
-  <h2>What it cannot do yet</h2>
+  <h2>Limitations and next steps</h2>
+  <p>These are things this work did not cover, not things the method is known to be unable to do. For the tasks it fails, see <a href="#failures">Failures</a>.</p>
   <ul class="plain">
-    <li><strong>Long plans.</strong> On large puzzles, the critic is close to guessing once nine or more presses remain.</li>
-    <li><strong>One training seed</strong> in the main comparison, so variation between runs is unknown.</li>
-    <li><strong>Not a pure test of the output space.</strong> Latent output also changes the prior and its objective.</li>
+    <li><strong>Offline training only.</strong> The critic learns from a fixed dataset, so its scores are less reliable for states and actions the data does not cover. We have not tried online training, where the robot tries its own actions and the critic learns from the results. That is the natural next step.</li>
+    <li><strong>One training seed</strong> in the main comparison. More seeds would show how much results vary between runs.</li>
+    <li><strong>The output space was not isolated.</strong> Latent output also changes the prior and its objective, so the comparison does not measure the output space alone.</li>
+    <li><strong>Simulation only.</strong> We have not tested on a real robot.</li>
   </ul>
 </section>
 
@@ -157,13 +177,34 @@
     <div class="scroll" tabindex="0" role="region" aria-label="Regularization sensitivity table"><table class="heat"><thead><tr><th></th><th colspan="3">Fixed α</th><th colspan="3">Adaptive KL target</th></tr><tr><th>Success (%) ↑</th><th>0.3</th><th>1</th><th>3</th><th>0.3×</th><th>1×</th><th>3×</th></tr></thead><tbody><tr><td>Puzzle 4×4 Play</td><td style="background:rgb(175,194,226)">68.9<small>± 7.8</small></td><td style="background:rgb(235,240,248)">16.9<small>± 2.2</small></td><td style="background:rgb(254,254,254)">1.2<small>± 0.7</small></td><td style="background:rgb(151,176,218)">89.7<small>± 3.3</small></td><td style="background:rgb(170,190,224)">73.5<small>± 17.8</small></td><td style="background:rgb(186,203,230)">59.6<small>± 24.8</small></td></tr><tr><td>Scene Play</td><td style="background:rgb(203,215,236)">45.1<small>± 2.7</small></td><td style="background:rgb(205,217,237)">42.9<small>± 1.8</small></td><td style="background:rgb(230,236,246)">22.0<small>± 2.8</small></td><td style="background:rgb(203,216,236)">44.7<small>± 2.3</small></td><td style="background:rgb(212,222,239)">37.6<small>± 5.5</small></td><td style="background:rgb(222,230,243)">28.7<small>± 0.8</small></td></tr><tr><td>Cube Single Noisy</td><td style="background:rgb(161,183,221)">81.7<small>± 5.1</small></td><td style="background:rgb(166,187,223)">76.8<small>± 4.9</small></td><td style="background:rgb(207,218,238)">41.5<small>± 1.6</small></td><td style="background:rgb(172,192,225)">71.6<small>± 3.2</small></td><td style="background:rgb(153,177,218)">88.1<small>± 2.7</small></td><td style="background:rgb(175,194,226)">69.3<small>± 2.9</small></td></tr><tr class="sum"><td>Mean</td><td style="background:rgb(180,198,228)">65.2</td><td style="background:rgb(202,215,236)">45.5</td><td style="background:rgb(230,236,246)">21.6</td><td style="background:rgb(176,195,226)">68.7</td><td style="background:rgb(178,197,227)">66.4</td><td style="background:rgb(194,209,233)">52.5</td></tr></tbody></table></div>
     <p class="note">Mean ± standard deviation over three training seeds. The two sweeps vary different quantities. See <a href="#dual-reg">Complete data</a> for the shared-critic Latent vs. Action sweep.</p>
   </details>
-  <details><summary>Failures: where the critic runs out of range</summary>
-    <div class="split"><div><h3>Large puzzles</h3><p>How often the critic ranks a correct press above a wrong one. Chance is 50%.</p>
-      <div class="scroll" tabindex="0" role="region" aria-label="Critic accuracy table"><table><thead><tr><th>Presses left</th><th>1</th><th>3–4</th><th>5–6</th><th>7–8</th><th>9–10</th></tr></thead><tbody><tr><td>4×5 Play</td><td>99</td><td>89</td><td>70</td><td>56</td><td>50</td></tr><tr><td>4×6 Noisy</td><td>100</td><td>91</td><td>80</td><td>65</td><td>51</td></tr></tbody></table></div>
-      <h3>Precise placement</h3><p>On Cube Triple Noisy, the arm reaches the target cube in 92% of single-cube episodes but places it within 4 cm in only 12%.</p>
-      <p>All results are in simulation. Averages omit Cube Quadruple, where every variant scored 0%.</p></div>
-    <figure><div class="shot"><video src="static/videos/cube_double_swap_failure.mp4" poster="static/images/cube_double_swap_failure_start.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Failure: swapping two cubes"></video><div class="goal"><img src="static/images/cube_double_swap_failure_goal.jpg" alt="Goal state"><b>Goal</b></div><button type="button" class="toggle" aria-label="Pause video: Failure: swapping two cubes">❚❚</button></div>
-      <figcaption><strong>Failure: swapping two cubes</strong>An early checkpoint stacks the cubes and gets stuck. It failed all three attempts.</figcaption></figure></div>
+  <details id="failures"><summary>Failures: where the critic stops being a reliable guide</summary>
+    <p>The Latent actor fails in two recurring ways. In both, the critic is part of the reason. Each video sits next to numbers from its own dataset.</p>
+    <div class="case">
+      <figure><div class="shot"><video src="static/videos/failures/puzzle_4x6_noisy_3.mp4" poster="static/videos/failures/puzzle_4x6_noisy_3.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Failure on Puzzle 4×6 Noisy, task 3"></video><div class="goal"><img src="static/videos/failures/puzzle_4x6_noisy_3_goal.jpg" alt="Goal state"><b>Goal</b></div><button type="button" class="toggle" aria-label="Pause video: Failure on Puzzle 4×6 Noisy, task 3">❚❚</button></div>
+        <figcaption><strong>Puzzle 4×6 Noisy, task 3</strong>3× speed. Correct buttons rise from 6 to 22 of 24, but the puzzle goes from 12 presses away to 13.</figcaption></figure>
+      <div><h3>1. Long plans: it cannot work out the solution</h3>
+        <p>Each press also flips the neighboring buttons, so solving the board means computing which set of presses gives the goal. Our actor does not do this. It matches colors, and a board that looks almost right can still be far from solved. By nine presses the critic is guessing, and tasks that start 12 or more away are never solved.</p>
+        <div class="scroll" tabindex="0" role="region" aria-label="Critic accuracy and success by presses needed"><table class="aligned"><thead><tr><th>Presses needed</th><th>1</th><th>2</th><th>3–4</th><th>5–6</th><th>7–8</th><th>9–10</th><th>11–13</th><th>16–24</th></tr></thead><tbody><tr><td>Critic prefers the<br>correct press (%)</td><td style="background:rgb(160,183,221)">100</td><td style="background:rgb(164,186,222)">98</td><td style="background:rgb(178,196,227)">91</td><td style="background:rgb(198,212,234)">80</td><td style="background:rgb(227,233,245)">65</td><td style="background:rgb(253,254,254)">51</td><td style="background:rgb(255,255,255)">45</td><td>–</td></tr><tr><td>Success of tasks that<br>start here (%)</td><td></td><td></td><td></td><td>54<small>Task 1</small></td><td>82<small>Task 2</small></td><td></td><td>0<small>Task 3</small></td><td>0<small>Tasks 4, 5</small></td></tr></tbody></table></div>
+        <p class="note">Critic: correct press against a wrong one, where chance is 50%. A dash means not measured, and an empty cell means no task starts there.</p></div>
+      <div class="why"><h3>Why the critic likely loses track</h3>
+        <ul class="plain">
+          <li><strong>It cannot stitch.</strong> The contrastive loss only pairs a state with goals reached later in the <em>same</em> trajectory. Unlike a Bellman backup, it never passes value from one trajectory to another, so a solution that must be pieced together from several is never learned as one.</li>
+          <li><strong>Cause and effect fade.</strong> The presses in the data were not made to reach our goal. After many more of them, the final board says little about whether the first press was right.</li>
+          <li><strong>Distant goals are rare.</strong> With γ = 0.98, training goals are about 50 steps ahead on average. One press takes roughly 25 to 50 steps, so nine presses is far beyond that.</li>
+        </ul>
+        <p class="note">This does not conflict with the gains from longer action chunks. A chunk of 10 or 25 actions covers at most about one press, so it helps the arm carry out a move, not decide which moves solve the puzzle. These reasons follow from the loss and the data. We did not test each one separately.</p></div>
+    </div>
+    <div class="case">
+      <figure><div class="shot"><video src="static/videos/failures/cube_triple_noisy_1.mp4" poster="static/videos/failures/cube_triple_noisy_1.jpg" autoplay muted loop playsinline preload="metadata" aria-label="Failure on Cube Triple Noisy, task 1"></video><div class="goal"><img src="static/videos/failures/cube_triple_noisy_1_goal.jpg" alt="Goal state"><b>Goal</b></div><button type="button" class="toggle" aria-label="Pause video: Failure on Cube Triple Noisy, task 1">❚❚</button></div>
+        <figcaption><strong>Cube Triple Noisy, task 1: move one cube</strong>1.5× speed, first 300 of 1,000 steps. About 3 seconds in, the arm lifts the yellow cube, then sets it down 5.6 cm from its target, the faded yellow cube. It never picks it up again.</figcaption></figure>
+      <div><h3>2. Moving a cube: weak grasps and imprecise placement</h3>
+        <p>On noisy data, the arm usually finds the cube but often fails to lift it. When it does lift it, it mostly sets it down too far from the target, as in the video, and rarely corrects this.</p>
+        <div class="scroll" tabindex="0" role="region" aria-label="How cube episodes end"><table><thead><tr><th>How 50 episodes end</th><th>%</th></tr></thead><tbody><tr><td>Never reaches the cube</td><td>8</td></tr><tr><td>Reaches it but never lifts it</td><td><strong>38</strong></td></tr><tr><td>Lifts it, ends more than 10 cm away</td><td>18</td></tr><tr><td>Lifts it, ends 4–10 cm away (video)</td><td>22</td></tr><tr class="sum"><td>Solved, within 4 cm</td><td>14</td></tr></tbody></table></div>
+        <p>For placement, the critic is part of the reason. It is less sure about the last 5 cm on Noisy data than on Play data, where the same task succeeds far more often:</p>
+        <div class="scroll" tabindex="0" role="region" aria-label="Critic precision and success, Noisy against Play"><table><thead><tr><th>Cube Triple (%)</th><th>Noisy</th><th>Play</th></tr></thead><tbody><tr><td>Critic prefers 5 cm off over 10 cm off</td><td>97</td><td>100</td></tr><tr><td>Critic prefers at the goal over 5 cm off</td><td><strong>77</strong></td><td>93</td></tr><tr class="sum"><td>Success on task 1</td><td>16</td><td>68</td></tr></tbody></table></div>
+        <p class="note">Reach means the gripper comes within 5 cm of the cube, and lift means the cube rises at least 4 cm. This re-run solved 14%, against 16% in the main results. Critic: 1,024 pairs, where chance is 50%. Training the critic to notice small shifts raised Cube Triple Noisy from 3.2% to between 6.0% and 6.8% over all five tasks, so precision explains only part of the failures. That version uses knowledge of the cube layout, so we leave it out of the main results. We have not found out why grasps fail.</p></div>
+    </div>
+    <p class="note">The videos were picked to show each failure. They are not typical of every episode. Cube Quadruple is not analyzed here: every actor scores 0% on it, so averages leave it out. Critic scores for more datasets are under <a href="#data">Complete results</a>.</p>
   </details>
   <details><summary>Run it yourself</summary>
     <pre>git clone https://github.com/gaga999/CRAFT.git &amp;&amp; cd CRAFT
@@ -209,6 +250,9 @@ uv run --extra cuda python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
   <details><summary>Puzzle 3×3 Play: why Action scores lower</summary>
     <p>All rows run trained policies on Puzzle 3×3 Play without retraining. Action (small) has the same actor size as Latent.</p><div class="scroll" tabindex="0" role="region" aria-label="Puzzle 3×3 Play ablations"><table class=""><thead><tr><th>Success (%) ↑</th><th>Latent</th><th>Action</th><th>Action (small)</th></tr></thead><tbody><tr><td>Actor, mean chunk</td><td>73.2</td><td>33.6</td><td>35.2</td></tr><tr><td>Actor, best of 8 by critic</td><td>84.8</td><td>41.6</td><td>44.4</td></tr><tr><td>Actor, best of 8, passed through encoder and decoder</td><td>85.2</td><td>55.6</td><td>58.0</td></tr><tr><td>Actor, best of 64 by critic</td><td>86.4</td><td>49.6</td><td>49.2</td></tr><tr><td>Prior, mean chunk</td><td>0.0</td><td>0.4</td><td>0.0</td></tr><tr><td>Prior, best of 8 by critic</td><td>36.4</td><td>14.0</td><td>20.8</td></tr><tr><td>Prior, best of 64 by critic</td><td>52.4</td><td>33.6</td><td>31.6</td></tr><tr><td>Told a correct button by a solver, best of 8</td><td>82.8</td><td>72.8</td><td>74.0</td></tr><tr><td>Told a correct button by a solver, mean chunk</td><td>76.4</td><td>81.6</td><td>73.6</td></tr><tr><td>Critic picks among correct buttons, mean chunk</td><td>76.0</td><td>86.8</td><td>74.0</td></tr><tr><td>Critic picks among all 9 buttons, mean chunk</td><td>23.6</td><td>35.6</td><td>31.6</td></tr></tbody></table></div><div class="scroll" tabindex="0" role="region" aria-label="Button statistics"><table class=""><thead><tr><th>Button statistics</th><th>Latent</th><th>Action</th><th>Action (small)</th></tr></thead><tbody><tr><td>Correct presses</td><td>82.9%</td><td>68.4%</td><td>70.8%</td></tr><tr><td>Repeats of the last button</td><td>15.9%</td><td>19.9%</td><td>21.5%</td></tr><tr><td>Presses per episode</td><td>8.4</td><td>10.6</td><td>8.6</td></tr></tbody></table></div><p>Without the critic, imitation alone almost never solves the task. Cleaning up Action’s candidates with the encoder and decoder adds about 14 points, but a gap of about 29 points remains.</p><p class="note">250 episodes per cell, evaluation seed 4242, one training seed. Action’s 41.6% is the main result on seed 777. The same model scores 40.4% on seed 4242. Standard error is at most 3.2 points. Button statistics use the best of 8 and leave out the first press.</p>
   </details>
+  <details><summary>Large puzzles: how far ahead the critic can judge</summary>
+    <p>The critic is close to guessing once nine or more presses remain, and no task starting ten or more presses away is solved.</p><div class="scroll" tabindex="0" role="region" aria-label="Critic accuracy on large puzzles"><table><thead><tr><th>Critic prefers the correct press (%)</th><th>1 left</th><th>2</th><th>3–4</th><th>5–6</th><th>7–8</th><th>9–10</th><th>11–13</th></tr></thead><tbody><tr><td>Puzzle 4×5 Play</td><td>99</td><td>97</td><td>89</td><td>70</td><td>56</td><td>50</td><td>45</td></tr><tr><td>Puzzle 4×6 Noisy</td><td>100</td><td>98</td><td>91</td><td>80</td><td>65</td><td>51</td><td>45</td></tr></tbody></table></div><div class="scroll" tabindex="0" role="region" aria-label="Latent success and starting distance"><table class="heat"><thead><tr><th>Latent success (%)</th><th>Task 1</th><th>Task 2</th><th>Task 3</th><th>Task 4</th><th>Task 5</th></tr></thead><tbody><tr><td>Puzzle 4×5 Play</td><td>100<small>4 presses</small></td><td>0<small>10 presses</small></td><td>0<small>14 presses</small></td><td>0<small>16 presses</small></td><td>0<small>20 presses</small></td></tr><tr><td>Puzzle 4×5 Noisy</td><td>100<small>4 presses</small></td><td>0<small>10 presses</small></td><td>0<small>14 presses</small></td><td>0<small>16 presses</small></td><td>0<small>20 presses</small></td></tr><tr><td>Puzzle 4×6 Play</td><td>76<small>6 presses</small></td><td>72<small>8 presses</small></td><td>0<small>12 presses</small></td><td>0<small>16 presses</small></td><td>0<small>24 presses</small></td></tr><tr><td>Puzzle 4×6 Noisy</td><td>54<small>6 presses</small></td><td>82<small>8 presses</small></td><td>0<small>12 presses</small></td><td>0<small>16 presses</small></td><td>0<small>24 presses</small></td></tr></tbody></table></div><p class="note">Small text gives the fewest presses that solve each task from its start. Chance is 50% in the first table.</p>
+  </details>
   <details><summary>Cube tasks: how precisely the critic judges position</summary>
     <p>On noisy data the critic is less sure about the last few centimetres, which matches where the policy fails.</p><div class="scroll" tabindex="0" role="region" aria-label="Critic precision on cubes"><table class=""><thead><tr><th>Critic prefers (%)</th><th>Single Noisy</th><th>Double Noisy</th><th>Triple Noisy</th><th>Quadruple Noisy</th><th>Double Play</th><th>Triple Play</th></tr></thead><tbody><tr><td>Cube at the goal over 5 cm off</td><td>96</td><td>80</td><td>77</td><td>73</td><td>94</td><td>93</td></tr><tr><td>5 cm off over 10 cm off</td><td>99</td><td>98</td><td>97</td><td>95</td><td>100</td><td>100</td></tr><tr><td>Right cube moved over another</td><td>–</td><td>98</td><td>99</td><td>98</td><td>100</td><td>99</td></tr></tbody></table></div><p class="note">1,024 pairs per cell with the same arm pose and goal. Chance is 50%.</p>
   </details>
@@ -233,6 +277,14 @@ uv run --extra cuda python scripts/evaluate.py --config "$RUN_DIR/config.yaml" \
 </main>
 <footer class="affil">Final project for Robot Perception and Learning, National Taiwan University, 2026.</footer>
 <div id="tip" role="status"></div>
+<script src="static/katex/katex.min.js"></script>
+<script>document.querySelectorAll("[data-tex]").forEach(el => katex.render(el.dataset.tex, el, { displayMode: el.classList.contains("eq"), throwOnError: false }));</script>
+<script>
+// Open a collapsed block when a link points to it.
+const openTarget = () => { const el = location.hash && document.getElementById(location.hash.slice(1)); if (el && el.tagName === "DETAILS") { el.open = true; el.scrollIntoView(); } };
+addEventListener("hashchange", openTarget); openTarget();
+document.querySelectorAll('a[href^="#"]').forEach(a => a.addEventListener("click", () => { if (a.hash === location.hash) openTarget(); }));
+</script>
 <script src="static/pairs.js"></script>
 <script src="static/charts.js?v=aligned-tasks"></script>
 </body>
